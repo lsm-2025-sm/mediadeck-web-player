@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="媒析视界" />
+  <meta name="theme-color" content="#0b0e14" />
+  <meta name="format-detection" content="telephone=no" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png" />
+  <title>媒析视界 · 媒体检索与在线解码播放器</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <!-- HLS.js for browser MSE HLS decoding with fallback CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" defer onerror="window.__loadHlsFallback && window.__loadHlsFallback()"></script>
+  <script>
+    window.__loadHlsFallback = function () {
+      if (window.__hlsFallbackTried) return;
+      window.__hlsFallbackTried = true;
+      var s = document.createElement('script');
+      s.src = 'https://unpkg.com/hls.js@1.5.17/dist/hls.min.js';
+      s.defer = true;
+      document.head.appendChild(s);
+    };
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Hidden SVG Filter for Real-time GPU Video Sharpening -->
+    <svg width="0" height="0" style="position:absolute;pointer-events:none;" aria-hidden="true">
+      <defs>
+        <filter id="videoSharpenFilter" color-interpolation-filters="sRGB">
+          <feConvolveMatrix id="sharpenMatrix" order="3" preserveAlpha="true" kernelMatrix="0 0 0 0 1 0 0 0 0" />
+        </filter>
+      </defs>
+    </svg>
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+            <rect x="2" y="4" width="24" height="20" rx="4" stroke="currentColor" stroke-width="2" />
+            <polygon points="11,9.5 19.5,14 11,18.5" fill="currentColor" />
+            <circle cx="22" cy="8" r="1.5" fill="#f59e0b" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">媒析视界 <span class="brand-tag">MediaDeck</span></h1>
+          <p class="brand-sub">合规公共媒体检索 · 浏览器在线解码 · 精密截图工作台</p>
+        </div>
+      </div>
+
+      <div class="quick-loader">
+        <div class="url-input-group">
+          <input
+            id="directUrlInput"
+            type="text"
+            class="input-control"
+            placeholder="粘贴在线视频地址（.m3u8 / .mp4 / .webm）直接解码播放..."
+            autocomplete="off"
+          />
+          <button id="btnPlayDirectUrl" class="btn btn-primary" type="button">直接解码</button>
+        </div>
+        <div class="quick-actions">
+          <label class="btn btn-secondary file-btn" title="选择本地视频文件在浏览器内解码播放与截图">
+            <input id="localFileInput" type="file" accept="video/*,.mkv,.ts,.m3u8" hidden />
+            <span>本地视频</span>
+          </label>
+          <button id="btnSyntheticTest" class="btn btn-ghost" type="button" title="无需外网，生成多清晰度本地测试流用于体验倍速与截图">
+            离线测试流
+          </button>
+          <button id="btnOpenCatalogModal" class="btn btn-ghost" type="button" title="导入自定义 JSON / M3U8 片单或配置自建检索源">
+            管理自定义源
+          </button>
+          <button id="btnOpenPhoneModal" class="btn btn-ghost" type="button" title="查看 iPhone / 手机局域网访问方式">
+            📱 手机访问
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Left Primary Column: Player + Screenshot Studio -->
+      <section class="stage-column">
+        <!-- Player Card -->
+        <div class="card player-card">
+          <div class="player-header">
+            <div class="now-playing">
+              <span id="playerStatusDot" class="status-dot idle"></span>
+              <div class="now-playing-text">
+                <h2 id="currentMediaTitle" class="media-title">未加载媒体 · 请从右侧检索或拖入本地视频</h2>
+                <div class="media-meta-row">
+                  <span id="badgeDecoder" class="meta-pill">引擎: 待机</span>
+                  <span id="badgeResolution" class="meta-pill">分辨率: --</span>
+                  <span id="badgeSpeed" class="meta-pill accent">倍速: 1.00x</span>
+                  <span id="badgeCors" class="meta-pill">截图就绪</span>
+                </div>
+              </div>
+            </div>
+            <div class="player-header-actions">
+              <button id="btnToggleHud" class="btn btn-sm btn-ghost" type="button" aria-pressed="true">解码诊断</button>
+              <button id="btnPip" class="btn btn-sm btn-ghost" type="button" title="画中画播放">画中画</button>
+              <button id="btnWebFullscreen" class="btn btn-sm btn-ghost" type="button" title="网页全屏（含全部截图/倍速/剪辑控制栏，iPhone 推荐）">网页全屏</button>
+              <button id="btnFullscreen" class="btn btn-sm btn-ghost" type="button" title="系统全屏 (F)">系统全屏</button>
+            </div>
+          </div>
+
+          <!-- Fullscreen Stage Wrapper (includes video viewport + custom controls) -->
+          <div id="playerStageWrap" class="player-stage-wrap">
+            <!-- Video Viewport -->
+            <div id="videoDropZone" class="video-viewport">
+              <video id="videoPlayer" playsinline webkit-playsinline x-webkit-airplay="allow" preload="metadata" crossorigin="anonymous"></video>
+
+              <!-- Fullscreen Exit Floating Bar (visible only in fullscreen / web-fullscreen) -->
+              <div class="fs-top-overlay">
+                <span id="fsTitleText" class="fs-title"></span>
+                <div class="fs-top-actions">
+                  <button id="btnFsQuickShot" class="btn btn-sm btn-amber" type="button">📷 截图</button>
+                  <button id="btnFsMarkPoint" class="btn btn-sm btn-secondary" type="button">📍 标定点</button>
+                  <button id="btnFsExit" class="btn btn-sm btn-secondary" type="button">✕ 退出全屏</button>
+                </div>
+              </div>
+
+              <!-- Empty Placeholder Overlay -->
+              <div id="playerPlaceholder" class="player-placeholder">
+                <div class="placeholder-inner">
+                  <div class="placeholder-icon">
+                    <svg viewBox="0 0 48 48" width="44" height="44" fill="none">
+                      <rect x="4" y="9" width="40" height="30" rx="6" stroke="currentColor" stroke-width="2.2" />
+                      <polygon points="20,17 32,24 20,31" fill="currentColor" />
+                    </svg>
+                  </div>
+                  <p class="placeholder-title">选择片源开始在线解码播放</p>
+                  <p class="placeholder-hint">支持 HLS (.m3u8) 多清晰度自适应流、MP4 / WebM 直链，或将本地视频/短视频拖拽到此处</p>
+                  <div class="placeholder-btns">
+                    <button id="btnQuickDemoHls" class="btn btn-primary" type="button">播放多清晰度 HLS 演示</button>
+                    <button id="btnQuickSynthetic" class="btn btn-secondary" type="button">启动离线多清晰度测试流</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Loading Spinner -->
+              <div id="playerLoading" class="player-loading hidden">
+                <div class="spinner"></div>
+                <span id="playerLoadingText">正在初始化解码器...</span>
+              </div>
+
+              <!-- Capture Flash Effect -->
+              <div id="captureFlash" class="capture-flash"></div>
+
+              <!-- Real-time Decoder Telemetry HUD -->
+              <aside id="decoderHud" class="decoder-hud">
+                <div class="hud-title">实时解码诊断 HUD</div>
+                <dl class="hud-grid">
+                  <div><dt>解码模式</dt><dd id="hudEngine">--</dd></div>
+                  <div><dt>输出画面</dt><dd id="hudRes">--</dd></div>
+                  <div><dt>码率 / 档位</dt><dd id="hudBitrate">--</dd></div>
+                  <div><dt>已解码/丢帧</dt><dd id="hudFrames">0 / 0</dd></div>
+                  <div><dt>缓冲区</dt><dd id="hudBuffer">0.0 s</dd></div>
+                  <div><dt>浏览器编解码</dt><dd id="hudCodecs">检测中...</dd></div>
+                </dl>
+              </aside>
+
+              <!-- Interval Capture / Clip Recording Active Indicator -->
+              <div id="intervalBadge" class="interval-badge hidden">
+                <span class="rec-dot"></span>
+                <span id="intervalBadgeText">定时截图中 (0)</span>
+              </div>
+            </div>
+
+            <!-- Custom Control Deck -->
+            <div class="control-deck">
+            <!-- Timeline Row -->
+            <div class="timeline-row">
+              <span id="timeCurrent" class="time-code">00:00.00</span>
+              <div id="seekBarWrap" class="seek-wrap" title="点击或拖动定位进度">
+                <div class="seek-track">
+                  <div id="seekBuffered" class="seek-buffered"></div>
+                  <div id="seekPlayed" class="seek-played"></div>
+                </div>
+                <input id="seekSlider" class="seek-input" type="range" min="0" max="1000" value="0" step="1" aria-label="播放进度" />
+                <div id="seekTooltip" class="seek-tooltip hidden">00:00</div>
+              </div>
+              <span id="timeDuration" class="time-code">00:00.00</span>
+            </div>
+
+            <!-- Controls Row -->
+            <div class="controls-row">
+              <div class="controls-left">
+                <button id="btnPlayPause" class="ctrl-btn primary" type="button" title="播放 / 暂停 (Space)">
+                  <span id="playPauseIcon">▶</span>
+                </button>
+                <button id="btnSkipBack" class="ctrl-btn" type="button" title="后退 10 秒 (←)">-10s</button>
+                <button id="btnFrameBack" class="ctrl-btn mono" type="button" title="上一帧 (,)">-1帧</button>
+                <button id="btnFrameFwd" class="ctrl-btn mono" type="button" title="下一帧 (.)">+1帧</button>
+                <button id="btnSkipFwd" class="ctrl-btn" type="button" title="前进 10 秒 (→)">+10s</button>
+
+                <div class="volume-control">
+                  <button id="btnMute" class="ctrl-btn" type="button" title="静音 (M)">🔊</button>
+                  <input id="volumeSlider" type="range" min="0" max="1" step="0.02" value="0.85" aria-label="音量" />
+                </div>
+              </div>
+
+              <div class="controls-right">
+                <!-- Quality Selector -->
+                <div class="control-group">
+                  <label for="qualitySelect" class="ctrl-label">清晰度</label>
+                  <select id="qualitySelect" class="select-control" title="切换视频清晰度">
+                    <option value="auto">自动</option>
+                  </select>
+                </div>
+
+                <!-- Playback Speed Control -->
+                <div class="control-group speed-popover-wrap">
+                  <label class="ctrl-label">倍速</label>
+                  <button id="btnSpeedToggle" class="ctrl-btn speed-btn mono" type="button" title="调整播放速度 ([ / ])">1.00x</button>
+                  <div id="speedPopover" class="speed-popover hidden">
+                    <div class="popover-head">
+                      <span>播放速度调节</span>
+                      <span id="speedPopoverValue" class="mono accent-text">1.00x</span>
+                    </div>
+                    <div class="speed-presets">
+                      <button type="button" data-speed="0.25">0.25x</button>
+                      <button type="button" data-speed="0.5">0.5x</button>
+                      <button type="button" data-speed="0.75">0.75x</button>
+                      <button type="button" data-speed="1" class="active">1.0x</button>
+                      <button type="button" data-speed="1.25">1.25x</button>
+                      <button type="button" data-speed="1.5">1.5x</button>
+                      <button type="button" data-speed="2">2.0x</button>
+                      <button type="button" data-speed="3">3.0x</button>
+                      <button type="button" data-speed="4">4.0x</button>
+                    </div>
+                    <div class="speed-slider-row">
+                      <span class="mono">0.1x</span>
+                      <input id="speedSlider" type="range" min="0.1" max="4.0" step="0.05" value="1.0" />
+                      <span class="mono">4.0x</span>
+                    </div>
+                    <label class="checkbox-row">
+                      <input id="chkPreservesPitch" type="checkbox" checked />
+                      <span>变速不变调（保持人声音高）</span>
+                    </label>
+                  </div>
+                </div>
+
+                <!-- Screenshot Quick Actions -->
+                <button id="btnCaptureNow" class="ctrl-btn capture-btn" type="button" title="立即截取当前画面 (S)">
+                  📷 截图
+                </button>
+                <button id="btnToggleInterval" class="ctrl-btn interval-btn" type="button" title="开启或停止定时自动截图">
+                  ⏱ 定时截图
+                </button>
+                <button id="btnDeckWebFs" class="ctrl-btn" type="button" title="全屏 / 退出全屏">⛶</button>
+              </div>
+            </div>
+          </div>
+          </div><!-- /#playerStageWrap -->
+        </div>
+
+        <!-- Screenshot & Short Video Studio Card -->
+        <div class="card studio-card">
+          <div class="studio-tabs" role="tablist">
+            <button class="studio-tab active" data-tab="pinpoint" type="button" role="tab">定点截图与短视频</button>
+            <button class="studio-tab" data-tab="enhance" type="button" role="tab">画质增强</button>
+            <button class="studio-tab" data-tab="settings" type="button" role="tab">截图参数</button>
+            <button class="studio-tab" data-tab="batch" type="button" role="tab">定时与均匀采样</button>
+            <button class="studio-tab" data-tab="gallery" type="button" role="tab">
+              画廊与短视频 <span id="galleryCountBadge" class="count-badge">0</span>
+            </button>
+            <div class="studio-shortcut-hint">快捷键：<kbd>Space</kbd> 播放 · <kbd>S</kbd> 截图 · <kbd>P</kbd> 标点 · <kbd>F</kbd> 全屏</div>
+          </div>
+
+          <!-- Tab 0: Pinpoint Screenshot & Short Video Clipper -->
+          <div id="tab-pinpoint" class="studio-pane active">
+            <div class="batch-grid">
+              <!-- Box A: Pinpoint Fixed-Time Screenshots -->
+              <div class="batch-box">
+                <h3>📍 定点精确截图</h3>
+                <p class="box-desc">播放时随手标记时间点，或输入多个时间点（支持 <code>01:23.5</code> 或秒数 <code>83.5</code>，逗号分隔），一键批量精准抽帧。</p>
+                <div class="pinpoint-input-row">
+                  <input
+                    id="pinpointInput"
+                    type="text"
+                    class="input-control mono"
+                    placeholder="例如：00:01.00, 00:02.50, 00:04.00"
+                    autocomplete="off"
+                  />
+                  <button id="btnAddCurrentPin" class="btn btn-secondary" type="button" title="把当前播放时刻加入定点列表">+ 标记当前点</button>
+                </div>
+                <div id="pinpointChips" class="pinpoint-chips"></div>
+                <div class="box-actions" style="margin-top: 10px;">
+                  <button id="btnRunPinpointShots" class="btn btn-amber" type="button">📷 按定点批量截图</button>
+                  <button id="btnClearPins" class="btn btn-ghost btn-sm" type="button">清空定点</button>
+                  <span id="pinpointProgressText" class="progress-hint"></span>
+                </div>
+              </div>
+
+              <!-- Box B: Fixed-Point A-to-B Short Video Clipper -->
+              <div class="batch-box">
+                <h3>🎬 定点截取短视频（A → B 区间剪辑）</h3>
+                <p class="box-desc">设定起止时间点，直接在浏览器内录制并导出指定片段短视频（iPhone 导出 MP4 可直接分享存相册）。</p>
+                <div class="inline-fields">
+                  <div class="field">
+                    <label for="clipStartInput">起点 A（时间 / 秒）</label>
+                    <div class="mini-input-btn">
+                      <input id="clipStartInput" type="text" class="input-control mono" value="00:00.00" />
+                      <button id="btnSetClipStart" class="btn btn-sm btn-secondary" type="button">设为当前</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="clipEndInput">终点 B（时间 / 秒）</label>
+                    <div class="mini-input-btn">
+                      <input id="clipEndInput" type="text" class="input-control mono" value="00:03.00" />
+                      <button id="btnSetClipEnd" class="btn btn-sm btn-secondary" type="button">设为当前</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="clip-quick-row">
+                  <span class="tag-label">从起点 A 快速设定时长：</span>
+                  <button type="button" class="mini-tag clip-dur-btn" data-dur="3">+3秒</button>
+                  <button type="button" class="mini-tag clip-dur-btn" data-dur="5">+5秒</button>
+                  <button type="button" class="mini-tag clip-dur-btn" data-dur="10">+10秒</button>
+                  <button type="button" class="mini-tag clip-dur-btn" data-dur="15">+15秒</button>
+                  <select id="clipQualitySelect" class="select-control select-sm" title="短视频导出分辨率">
+                    <option value="native">原画分辨率</option>
+                    <option value="720" selected>720P 均衡</option>
+                    <option value="480">480P 轻量</option>
+                  </select>
+                </div>
+                <div class="box-actions" style="margin-top: 10px;">
+                  <button id="btnRecordClip" class="btn btn-primary" type="button">🎬 截取该段短视频</button>
+                  <button id="btnStopClip" class="btn btn-danger hidden" type="button">⏹ 停止并保存</button>
+                  <span id="clipProgressText" class="progress-hint"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 0.5: Real-time Video Clarity Enhancement -->
+          <div id="tab-enhance" class="studio-pane">
+            <div class="enhance-presets-row">
+              <span class="tag-label">画质预设：</span>
+              <button type="button" class="chip enhance-preset active" data-preset="off">原画（关闭）</button>
+              <button type="button" class="chip enhance-preset" data-preset="clear">轻度清晰</button>
+              <button type="button" class="chip enhance-preset" data-preset="sharp">高清锐化</button>
+              <button type="button" class="chip enhance-preset" data-preset="night">暗场提亮</button>
+              <button type="button" class="chip enhance-preset" data-preset="vivid">通透鲜艳</button>
+            </div>
+            <div class="settings-grid" style="margin-top: 12px;">
+              <div class="field">
+                <label for="enhSharpen">边缘锐化（去模糊） <span id="enhSharpenVal" class="mono accent-text">0%</span></label>
+                <input id="enhSharpen" type="range" min="0" max="1" step="0.05" value="0" />
+              </div>
+              <div class="field">
+                <label for="enhContrast">对比度 <span id="enhContrastVal" class="mono accent-text">100%</span></label>
+                <input id="enhContrast" type="range" min="70" max="160" step="2" value="100" />
+              </div>
+              <div class="field">
+                <label for="enhBrightness">亮度 <span id="enhBrightnessVal" class="mono accent-text">100%</span></label>
+                <input id="enhBrightness" type="range" min="70" max="150" step="2" value="100" />
+              </div>
+              <div class="field">
+                <label for="enhSaturation">饱和度 <span id="enhSaturationVal" class="mono accent-text">100%</span></label>
+                <input id="enhSaturation" type="range" min="50" max="170" step="2" value="100" />
+              </div>
+            </div>
+            <div class="settings-toggles">
+              <label class="checkbox-row">
+                <input id="chkEnhanceExport" type="checkbox" checked />
+                <span>将上述锐化与画质增强同步应用到导出的截图与短视频</span>
+              </label>
+              <span class="muted-text">说明：实时锐化可明显改善低清/偏糊画面观感；若需真正提升像素细节，请在控制栏优先切换到更高清晰度源。</span>
+            </div>
+          </div>
+
+          <!-- Tab 1: Screenshot Settings -->
+          <div id="tab-settings" class="studio-pane">
+            <div class="settings-grid">
+              <div class="field">
+                <label for="shotFormat">图片格式</label>
+                <select id="shotFormat" class="select-control">
+                  <option value="image/png">PNG（无损高清）</option>
+                  <option value="image/jpeg">JPEG（通用小体积）</option>
+                  <option value="image/webp">WebP（高压缩高清）</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="shotQuality">压缩质量 <span id="shotQualityVal" class="mono accent-text">92%</span></label>
+                <input id="shotQuality" type="range" min="0.5" max="1" step="0.02" value="0.92" />
+              </div>
+
+              <div class="field">
+                <label for="shotScale">输出分辨率</label>
+                <select id="shotScale" class="select-control">
+                  <option value="native">原始画面尺寸 (100%)</option>
+                  <option value="1920">1080P 宽度 (1920px)</option>
+                  <option value="1280">720P 宽度 (1280px)</option>
+                  <option value="854">480P 宽度 (854px)</option>
+                  <option value="custom">自定义宽度...</option>
+                </select>
+              </div>
+
+              <div id="customWidthField" class="field hidden">
+                <label for="shotCustomWidth">自定义宽度 (px)</label>
+                <input id="shotCustomWidth" type="number" class="input-control" min="160" max="7680" value="1600" />
+              </div>
+
+              <div class="field">
+                <label for="shotWatermarkPos">水印位置</label>
+                <select id="shotWatermarkPos" class="select-control">
+                  <option value="br">右下角</option>
+                  <option value="bl">左下角</option>
+                  <option value="tr">右上角</option>
+                  <option value="tl">左上角</option>
+                </select>
+              </div>
+
+              <div class="field field-wide">
+                <label for="shotFilenameTpl">文件命名模板（支持 {title} {time} {res} {index}）</label>
+                <input id="shotFilenameTpl" type="text" class="input-control mono" value="{title}_{time}_{res}" />
+              </div>
+            </div>
+
+            <div class="settings-toggles">
+              <label class="checkbox-row">
+                <input id="chkWatermark" type="checkbox" checked />
+                <span>在截图上叠加时间戳、片名与分辨率水印</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="chkAutoDownload" type="checkbox" />
+                <span>每次截图后自动下载到本地（默认先暂存到画廊）</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Tab 2: Scheduled & Storyboard Sampling -->
+          <div id="tab-batch" class="studio-pane">
+            <div class="batch-grid">
+              <div class="batch-box">
+                <h3>定时自动连拍（播放期间）</h3>
+                <p class="box-desc">按设定间隔自动截取当前播放画面，适用于长视频重点帧收集。</p>
+                <div class="inline-fields">
+                  <div class="field">
+                    <label for="intervalSec">间隔秒数</label>
+                    <input id="intervalSec" type="number" class="input-control" min="0.5" max="300" step="0.5" value="3" />
+                  </div>
+                  <div class="field">
+                    <label for="intervalMax">最大张数（0 为不限）</label>
+                    <input id="intervalMax" type="number" class="input-control" min="0" max="200" step="1" value="12" />
+                  </div>
+                </div>
+                <div class="box-actions">
+                  <button id="btnStartInterval" class="btn btn-amber" type="button">开始定时截图</button>
+                  <button id="btnStopInterval" class="btn btn-secondary" type="button" disabled>停止</button>
+                </div>
+              </div>
+
+              <div class="batch-box">
+                <h3>全片均匀采样（自动跳转抽帧）</h3>
+                <p class="box-desc">自动按等分时间点遍历当前视频并截取缩略帧，便于快速制作概览拼图。</p>
+                <div class="inline-fields">
+                  <div class="field">
+                    <label for="sampleCount">采样帧数</label>
+                    <select id="sampleCount" class="select-control">
+                      <option value="4">4 张 (2×2)</option>
+                      <option value="6">6 张 (3×2)</option>
+                      <option value="9" selected>9 张 (3×3)</option>
+                      <option value="12">12 张 (4×3)</option>
+                      <option value="16">16 张 (4×4)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="sampleColumns">拼图列数</label>
+                    <select id="sampleColumns" class="select-control">
+                      <option value="2">2 列</option>
+                      <option value="3" selected>3 列</option>
+                      <option value="4">4 列</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="box-actions">
+                  <button id="btnRunUniformSample" class="btn btn-primary" type="button">执行全片均匀抽帧</button>
+                  <span id="sampleProgressText" class="progress-hint"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Gallery & Contact Sheet -->
+          <div id="tab-gallery" class="studio-pane">
+            <div class="gallery-toolbar">
+              <div class="gallery-toolbar-left">
+                <span id="gallerySummary" class="muted-text">尚未截取画面，按 S 键或点击“📷 截图”开始采集。</span>
+              </div>
+              <div class="gallery-toolbar-right">
+                <select id="storyboardCols" class="select-control select-sm" title="拼图列数">
+                  <option value="2">2 列拼图</option>
+                  <option value="3" selected>3 列拼图</option>
+                  <option value="4">4 列拼图</option>
+                </select>
+                <button id="btnExportStoryboard" class="btn btn-sm btn-amber" type="button" disabled>导出多宫格拼图</button>
+                <button id="btnDownloadAllShots" class="btn btn-sm btn-primary" type="button" disabled>逐张批量下载</button>
+                <button id="btnClearShots" class="btn btn-sm btn-danger" type="button" disabled>清空画廊</button>
+              </div>
+            </div>
+            <div id="screenshotGallery" class="screenshot-gallery"></div>
+
+            <!-- Short Video Clips Section -->
+            <div id="clipsSection" class="clips-section hidden">
+              <div class="clips-header">
+                <h4>🎬 已截取的短视频片段 <span id="clipsCountBadge" class="count-badge">0</span></h4>
+                <button id="btnClearClips" class="btn btn-sm btn-danger" type="button">清空短视频</button>
+              </div>
+              <div id="clipsList" class="clips-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Side Column: Media Search & Magnet/Stream Resolver -->
+      <aside class="search-column">
+        <div class="card search-card">
+          <div class="search-head">
+            <h2>按名称自动检索资源</h2>
+            <span id="serverModeBadge" class="mode-pill" title="启动本地 server.py 后可获得更稳定的 Archive.org API 检索">纯前端模式</span>
+          </div>
+
+          <form id="searchForm" class="search-form">
+            <input
+              id="searchInput"
+              type="text"
+              class="input-control"
+              placeholder="输入片名/关键词（如 Big Buck Bunny、Sintel、NASA、Chaplin）"
+              autocomplete="off"
+            />
+            <button id="btnSearch" class="btn btn-primary" type="submit">检索</button>
+          </form>
+
+          <div class="source-filters" role="group" aria-label="检索来源筛选">
+            <button class="chip active" data-source="all" type="button">全部合规源</button>
+            <button class="chip" data-source="builtin" type="button">开源演示库</button>
+            <button class="chip" data-source="archive" type="button">Internet Archive</button>
+            <button class="chip" data-source="custom" type="button">自定义片单</button>
+          </div>
+
+          <div class="quick-tags">
+            <span class="tag-label">试试检索：</span>
+            <button class="mini-tag" data-query="Big Buck Bunny" type="button">Big Buck Bunny</button>
+            <button class="mini-tag" data-query="Sintel" type="button">Sintel</button>
+            <button class="mini-tag" data-query="Tears of Steel" type="button">Tears of Steel</button>
+            <button class="mini-tag" data-query="NASA" type="button">NASA</button>
+            <button class="mini-tag" data-query="Chaplin" type="button">Chaplin</button>
+          </div>
+
+          <div class="compliance-note">
+            <strong>合规与本地隐私说明：</strong>内置检索仅对接开源/公共领域媒体（Blender 开源影片、Internet Archive 公共馆藏）及您自行导入的合法片单；不抓取未授权盗版站点，也不提供 DRM 破解。<strong>🔒 手机本地存储保障：</strong>所有打开的本地视频、截取的图片、录制的短视频与自定义片单均仅在您的手机/当前设备浏览器本地处理和保存，绝不上传至 GitHub 或任何远程服务器。
+          </div>
+
+          <div id="searchStatusBar" class="search-status">
+            <span id="searchStatusText">已加载内置开源片单，输入名称即可同时检索在线播放源与公共领域磁力链。</span>
+          </div>
+
+          <div id="resultsList" class="results-list"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Custom Catalog Modal -->
+  <div id="catalogModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="catalogModalTitle">
+    <div class="modal-backdrop" data-close-modal="true"></div>
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3 id="catalogModalTitle">自定义合规片单与检索源管理</h3>
+        <button class="icon-close" type="button" data-close-modal="true" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-section">
+          <h4>1. 快速添加单条资源（在线源 / 磁力链）</h4>
+          <form id="addCustomItemForm" class="custom-form">
+            <div class="form-row-2">
+              <div class="field">
+                <label for="customTitle">资源名称 *</label>
+                <input id="customTitle" class="input-control" type="text" required placeholder="例如：公司产品发布会录屏" />
+              </div>
+              <div class="field">
+                <label for="customQualityLabel">清晰度标签</label>
+                <input id="customQualityLabel" class="input-control" type="text" value="1080P" placeholder="如 HLS 自适应 / 1080P" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="customStreamUrl">在线播放地址（.m3u8 / .mp4 / .webm，可选）</label>
+              <input id="customStreamUrl" class="input-control mono" type="url" placeholder="https://example.com/video/master.m3u8" />
+            </div>
+            <div class="field">
+              <label for="customMagnet">磁力链（magnet:?xt=urn:btih:...，可选）</label>
+              <input id="customMagnet" class="input-control mono" type="text" placeholder="magnet:?xt=urn:btih:..." />
+            </div>
+            <div class="field">
+              <label for="customDesc">简介 / 标签（可选）</label>
+              <input id="customDesc" class="input-control" type="text" placeholder="备注说明，检索时会一并匹配" />
+            </div>
+            <div class="box-actions">
+              <button class="btn btn-primary" type="submit">添加到自定义片单</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="modal-section">
+          <h4>2. 批量导入 JSON 片单或 M3U / M3U8 播放列表</h4>
+          <div class="box-actions">
+            <label class="btn btn-secondary file-btn">
+              <input id="importCatalogFile" type="file" accept=".json,.m3u,.m3u8,.txt" hidden />
+              <span>选择 JSON / M3U8 文件导入</span>
+            </label>
+            <button id="btnDownloadTemplate" class="btn btn-ghost" type="button">下载标准 JSON 模板</button>
+            <button id="btnExportCustom" class="btn btn-ghost" type="button">导出当前自定义片单</button>
+            <button id="btnClearCustom" class="btn btn-danger" type="button">清空自定义片单</button>
+          </div>
+          <p id="customCatalogStats" class="muted-text" style="margin-top: 8px;">当前自定义片单共有 0 条记录。</p>
+        </div>
+
+        <div class="modal-section">
+          <h4>3. 对接自建媒体检索 API（可选，支持 CORS 的 JSON 接口）</h4>
+          <div class="field">
+            <label for="customApiEndpoint">API 模板（使用 <code>{query}</code> 作为搜索词占位符）</label>
+            <div class="url-input-group">
+              <input id="customApiEndpoint" class="input-control mono" type="text" placeholder="例如：http://127.0.0.1:9000/api/media?q={query}" />
+              <button id="btnSaveApiEndpoint" class="btn btn-secondary" type="button">保存</button>
+            </div>
+          </div>
+          <p class="muted-text">期望返回数组或 <code>{ items: [...] }</code>，字段支持 <code>title</code>、<code>streams</code>（含 <code>label</code>/<code>url</code>）、<code>magnet</code>、<code>downloadUrl</code>、<code>description</code>。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Phone / iPhone Access Modal -->
+  <div id="phoneModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="phoneModalTitle">
+    <div class="modal-backdrop" data-close-phone="true"></div>
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3 id="phoneModalTitle">📱 iPhone / 手机使用指南</h3>
+        <button class="icon-close" type="button" data-close-phone="true" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-section">
+          <h4>1. 同 Wi-Fi 局域网访问地址</h4>
+          <div id="phoneLanStatus" class="lan-status-box">正在检测局域网状态...</div>
+        </div>
+        <div class="modal-section">
+          <h4>2. iPhone 11 Pro（iOS Safari）使用技巧</h4>
+          <ul class="tips-list">
+            <li><strong>添加到主屏幕像 App 一样打开：</strong>在 Safari 底部点「分享」图标 →「添加到主屏幕」，即可全屏沉浸使用并适配刘海与底部安全区。</li>
+            <li><strong>清晰度切换：</strong>iPhone Safari 原生解码 HLS（<code>.m3u8</code>），工具已自动解析多码率清单，可直接用底部「清晰度」下拉框手动切换档位。</li>
+            <li><strong>保存截图到 iPhone 照片：</strong>在画廊或大图预览中点击「存相册 / 分享」→「存储图像」，或直接长按预览图选择「存储到照片」。</li>
+            <li><strong>磁力链下载：</strong>iOS 不内置 BT 客户端，点击「复制磁力链」后可粘贴到迅雷、夸克、PikPak、115 或自建 NAS（qBittorrent / Transmission）中下载。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lightbox Modal for Screenshot Preview -->
+  <div id="lightboxModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-lightbox="true"></div>
+    <div class="lightbox-panel">
+      <div class="lightbox-header">
+        <span id="lightboxMeta" class="mono"></span>
+        <div class="lightbox-actions">
+          <button id="btnLightboxJump" class="btn btn-sm btn-secondary" type="button">跳转到该帧</button>
+          <button id="btnLightboxShare" class="btn btn-sm btn-amber hidden" type="button">存相册 / 分享</button>
+          <button id="btnLightboxDownload" class="btn btn-sm btn-primary" type="button">下载原图</button>
+          <button class="icon-close" type="button" data-close-lightbox="true" aria-label="关闭">✕</button>
+        </div>
+      </div>
+      <div id="lightboxIosHint" class="lightbox-ios-hint hidden">
+        iPhone 提示：点击右上角「存相册 / 分享」→「存储图像」，或长按下方图片即可直接保存到系统照片。
+      </div>
+      <div class="lightbox-body">
+        <img id="lightboxImage" alt="截图预览" />
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="./catalog.js"></script>
+  <script src="./player.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
