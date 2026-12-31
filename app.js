@@ -807,18 +807,28 @@
       : `“${q}” · 已显示 ${session.seen.size} 条，其中网络视频 ${session.network} 条`;
     els.searchStatusText.textContent = more ? '正在加载更多结果…' : '正在搜索…';
 
+    // Keep the best title matches from each service together on this page, independent of response order.
+    let firstOtherResult = null;
+    const terms = q.toLowerCase().split(/\s+/);
     const { warnings, next } = await Catalog.searchAll(q, activeSourceFilter, {
       signal, pages: session.pages,
       onBatch(items) {
         if (signal.aborted) return;
+        const network = ['commons', 'archive', 'dailymotion'].includes(items[0].source);
+        const matches = document.createDocumentFragment();
         const cards = document.createDocumentFragment();
         for (const item of items) {
           const key = `${item.source}:${item.id}`;
           if (session.seen.has(key)) continue;
           session.seen.add(key);
-          if (['commons', 'archive', 'dailymotion'].includes(item.source)) session.network++;
-          cards.appendChild(createResultCard(item));
+          if (network) session.network++;
+          const title = String(item.title).toLowerCase();
+          const featured = network && activeSourceFilter === 'all' && matches.childElementCount < 2
+            && terms.every((term) => title.includes(term));
+          (featured ? matches : cards).appendChild(createResultCard(item));
         }
+        els.resultsList.insertBefore(matches, firstOtherResult);
+        if (network && !firstOtherResult) firstOtherResult = cards.firstElementChild;
         els.resultsList.appendChild(cards);
         els.searchStatusText.textContent = caption() + ' · 搜索中…';
       }
