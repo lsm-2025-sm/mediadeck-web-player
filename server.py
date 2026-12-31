@@ -4,7 +4,7 @@
 媒析视界 (MediaDeck) 本地静态服务与 Internet Archive 公共库只读中继
 - 零第三方依赖，仅使用 Python 标准库
 - 默认监听 127.0.0.1；加上 --lan 参数可监听局域网，供 iPhone 等手机同 Wi-Fi 访问
-- API 仅限访问 archive.org 公共领域/开源影视馆藏接口，不开放任意 URL 代理
+- API 仅访问 archive.org 视频检索及公开元数据接口，不开放任意 URL 代理
 """
 
 import argparse
@@ -120,17 +120,25 @@ class MediaDeckHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/archive-search":
             params = urllib.parse.parse_qs(parsed.query)
-            raw_q = (params.get("q") or [""])[0].strip()
-            if not raw_q:
-                self._send_json_obj(200, {"response": {"docs": []}})
+            raw_q = params.get("q", [""])[0]
+            words = re.sub(r'["\\]', " ", raw_q).split()
+            if not words:
+                self._send_json_obj(200, {"response": {"docs": [], "numFound": 0}})
                 return
 
-            sanitized = re.sub(r"[\"'()]", " ", raw_q).strip()
-            archive_q = (
-                "mediatype:(movies) AND collection:(opensource_movies OR feature_films "
-                "OR classic_tv OR prelinger OR nasa) "
-                f"AND (title:({sanitized}) OR description:({sanitized}) OR subject:({sanitized}))"
-            )
+            def positive_param(name: str, default: int) -> int:
+                value = params.get(name, [""])[0]
+                if not value.isdecimal():
+                    return default
+                try:
+                    return int(value) or default
+                except ValueError:
+                    return default
+
+            page = positive_param("page", 1)
+            rows = min(positive_param("rows", 8), 20)
+            terms = " AND ".join(f'"{word}"' for word in words)
+            archive_q = f"mediatype:movies AND -access-restricted-item:true AND (title:({terms}) OR subject:({terms}))"
             upstream = (
                 "https://archive.org/advancedsearch.php?"
                 + urllib.parse.urlencode(
@@ -143,8 +151,9 @@ class MediaDeckHandler(SimpleHTTPRequestHandler):
                         ("fl[]", "downloads"),
                         ("fl[]", "licenseurl"),
                         ("sort[]", "downloads desc"),
-                        ("rows", "8"),
-                        ("page", "1"),
+                        ("sort[]", "identifier asc"),
+                        ("rows", rows),
+                        ("page", page),
                         ("output", "json"),
                     ]
                 )

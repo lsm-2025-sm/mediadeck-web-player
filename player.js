@@ -29,7 +29,7 @@
             }
           }
           if (nextUrl) {
-            const absUrl = new URL(nextUrl, masterUrl).href;
+            const absUrl = new URL(nextUrl, resp.url || masterUrl).href;
             const width = resMatch ? Number(resMatch[1]) : 0;
             const height = resMatch ? Number(resMatch[2]) : 0;
             const bitrate = bwMatch ? Number(bwMatch[1]) : 0;
@@ -322,6 +322,7 @@
       this.video = videoEl;
       this.cb = callbacks || {};
       this.hls = null;
+      this.source = null;
       this.synthetic = new SyntheticTestGenerator();
       this.currentObjectUrl = null;
       this.currentTitle = '';
@@ -354,20 +355,60 @@
 
     _bindVideoEvents() {
       const v = this.video;
-      v.addEventListener('play', () => this._emit('stateChange', { state: 'playing' }));
-      v.addEventListener('pause', () => this._emit('stateChange', { state: 'paused' }));
+      v.addEventListener('play', () => {
+        if (v.paused) return;
+        this._emit('stateChange', { state: 'playing' });
+        if (this.source) {
+          this.source.autoPlay = true;
+          this._watchStartup(this.source);
+        }
+      });
+      v.addEventListener('pause', () => {
+        if (!v.paused || v.error) return;
+        if (this.source && this.source.ready) {
+          this.source.autoPlay = false;
+          clearTimeout(this.source.timer);
+          this._emit('loading', { loading: false });
+        }
+        this._emit('stateChange', { state: 'paused' });
+      });
       v.addEventListener('ended', () => this._emit('stateChange', { state: 'paused' }));
-      v.addEventListener('waiting', () => this._emit('loading', { loading: true, text: '缓冲解码中...' }));
-      v.addEventListener('playing', () => this._emit('loading', { loading: false }));
+      v.addEventListener('waiting', () => {
+        if (v.paused) return;
+        if (this.source && this.source.ready) this._watchStartup(this.source);
+        this._emit('loading', { loading: true, text: '缓冲解码中...' });
+      });
+      v.addEventListener('playing', () => {
+        if (this.source) clearTimeout(this.source.timer);
+        this._emit('loading', { loading: false });
+      });
       v.addEventListener('canplay', () => this._emit('loading', { loading: false }));
       v.addEventListener('timeupdate', () => this._emit('timeUpdate', this.getTimeInfo()));
       v.addEventListener('progress', () => this._emit('timeUpdate', this.getTimeInfo()));
       v.addEventListener('loadedmetadata', () => {
+        const source = this.source;
+        if (source && !source.ready) {
+          source.ready = true;
+          if (source.seekTo > 0 && Number.isFinite(v.duration)) {
+            v.currentTime = Math.min(source.seekTo, Math.max(0, v.duration - 0.1));
+          }
+          this._emit('mediaLoaded', { title: this.currentTitle, corsRestricted: this.corsRestricted });
+          if (this.corsRestricted) this._emit('toast', { type: 'warn', text: '已切换到兼容播放，该来源限制截图。' });
+          if (v.paused) {
+            clearTimeout(source.timer);
+            this._emit('loading', { loading: false });
+          }
+        }
         this.applySpeed(this.playbackRate, this.preservesPitch);
         this._emit('metadata', this.getTelemetry());
       });
       v.addEventListener('resize', () => this._emit('telemetry', this.getTelemetry()));
       v.addEventListener('error', () => {
+        if (!v.error) return;
+        if (this.source) {
+          this._sourceFailed(this.source, '视频地址不可用或格式不受支持', [2, 4].includes(v.error.code));
+          return;
+        }
         this._emit('loading', { loading: false });
         const err = v.error;
         this._emit('error', {
@@ -397,6 +438,65 @@
       }
     }
 
+    _resetSource() {
+      if (this.source) clearTimeout(this.source.timer);
+      this.source = null;
+      this._destroyHls();
+      this._revokeLocalUrl();
+      this.video.removeAttribute('src');
+      this.video.load();
+      this.corsRestricted = false;
+      this.iosHlsMasterUrl = '';
+      this._emit('playPrompt', null);
+    }
+
+    _watchStartup(source) {
+      clearTimeout(source.timer);
+      source.timer = setTimeout(() => this._sourceFailed(source, '连接视频源超时'), 15000);
+    }
+
+    _requestPlay() {
+      const source = this.source;
+      this.video.play().catch((err) => {
+        if (this.source !== source || err.name === 'AbortError') return;
+        if (err.name === 'NotAllowedError') {
+          if (source) clearTimeout(source.timer);
+          this._emit('loading', { loading: false });
+          this._emit('playPrompt', { text: '浏览器需要你确认播放', retry: false });
+        } else if (source) {
+          this._sourceFailed(source, '浏览器无法播放该视频', ['NotSupportedError', 'NetworkError'].includes(err.name));
+        } else {
+          this._emit('error', { message: '浏览器无法播放该视频，请检查文件格式。' });
+        }
+      });
+    }
+
+    _sourceFailed(source, message, tryWithoutCors = false) {
+      if (source !== this.source) return;
+      const { stream, tried, seekTo, autoPlay } = source;
+      // Only native video can retry without CORS. HLS.js requires readable playlists and segments.
+      if (tryWithoutCors && !this.hls && !source.ready && !this.corsRestricted) {
+        this._loadStream(stream, { seekTo, autoPlay, tried, plain: true, variant: source.variant });
+        return;
+      }
+      const next = this.currentItemStreams.findIndex((s) => !tried.has(s.url));
+      if (next !== -1) {
+        this.activeStreamIndex = next;
+        const backup = this.currentItemStreams[next];
+        this._emit('toast', { type: 'warn', text: `当前线路不可用，正在尝试 ${backup.label}` });
+        this._loadStream(backup, { seekTo: this.video.currentTime || seekTo, autoPlay, tried });
+        return;
+      }
+      this._resetSource();
+      this.decoderEngine = '连接失败';
+      this._emit('loading', { loading: false });
+      this._emit('playPrompt', { text: `${message}。请检查网络或更换视频直链。`, retry: true });
+    }
+
+    retry() {
+      return this._loadStream(this.currentItemStreams[this.activeStreamIndex], { seekTo: 0, autoPlay: true });
+    }
+
     async loadMediaItem(item, preferredStreamIndex) {
       const streams = Array.isArray(item.streams) ? item.streams : [];
       if (!streams.length) {
@@ -412,6 +512,8 @@
     async loadDirectUrl(url, title) {
       const cleanUrl = String(url || '').trim();
       if (!cleanUrl) throw new Error('请输入有效的视频 URL');
+      if (/^magnet:|\.torrent(?:[?#]|$)/i.test(cleanUrl)) throw new Error('磁力链和种子请用下载器打开，在线播放需要视频直链。');
+      if (!/^https?:\/\//i.test(cleanUrl)) throw new Error('请输入以 https:// 或 http:// 开头的视频直链。');
       const type = global.MediaCatalog ? global.MediaCatalog.guessStreamType(cleanUrl) : (cleanUrl.includes('.m3u8') ? 'hls' : 'mp4');
       this.currentTitle = title || cleanUrl.split('/').pop().split('?')[0] || '在线流媒体';
       this.currentItemStreams = [{ label: type === 'hls' ? 'HLS 自适应' : '直链源', url: cleanUrl, type }];
@@ -421,9 +523,8 @@
 
     async loadLocalFile(file) {
       if (!file) return;
-      this._destroyHls();
-      this._revokeLocalUrl();
-      this.corsRestricted = false;
+      this._resetSource();
+      this._emit('loading', { loading: false });
       this.currentTitle = file.name;
       this.currentItemStreams = [{ label: '本地文件原画', url: 'local-file', type: 'local' }];
       this.activeStreamIndex = 0;
@@ -436,131 +537,111 @@
       this.video.load();
       this._emit('mediaLoaded', { title: this.currentTitle, corsRestricted: false });
       this._emit('qualitiesChanged', { mode: 'single', options: [{ value: 'local', label: '原画 (本地)' }], selected: 'local' });
-      try {
-        await this.video.play();
-      } catch (_) {}
+      this._requestPlay();
     }
 
-    async _loadStream(streamObj, opts) {
-      const options = opts || {};
-      const seekTo = Number(options.seekTo || 0);
-      const autoPlay = options.autoPlay !== false;
+    async _loadStream(stream, { seekTo = 0, autoPlay = true, tried = new Set(), plain = false, variant = null } = {}) {
+      this._resetSource();
+      this._emit('loading', { loading: true, text: `正在加载 ${stream.label || '视频流'}...` });
+      this._emitMultiSourceQualities();
 
-      this._destroyHls();
-      this._revokeLocalUrl();
-      this.corsRestricted = false;
-      this._emit('loading', { loading: true, text: `正在加载 ${streamObj.label || '视频流'}...` });
-
-      // 1. Offline Synthetic Stream
-      if (streamObj.type === 'synthetic' || String(streamObj.url).startsWith('synthetic://')) {
-        const presetKey = String(streamObj.url).replace('synthetic://', '') || '1080p';
+      if (stream.type === 'synthetic' || String(stream.url).startsWith('synthetic://')) {
+        const item = this.currentItemStreams;
+        const stillSelected = () => item === this.currentItemStreams && item[this.activeStreamIndex] === stream;
+        const presetKey = String(stream.url).replace('synthetic://', '') || '1080p';
         this.decoderEngine = `本地合成 WebM (${presetKey.toUpperCase()})`;
-        const generated = await this.synthetic.getOrCreate(presetKey, (pct, label) => {
-          this._emit('loading', { loading: true, text: `正在本地渲染 ${label} 离线测试流 (${pct}%)...` });
-        });
-        this.video.removeAttribute('crossorigin');
-        this.video.src = generated.objectUrl;
-        this.video.load();
-        await this._waitAndFixDuration(seekTo);
-        this._emit('mediaLoaded', { title: this.currentTitle, corsRestricted: false });
-        this._emitMultiSourceQualities();
-        this._emit('loading', { loading: false });
-        if (autoPlay) {
-          this.video.play().catch(() => {});
+        try {
+          const generated = await this.synthetic.getOrCreate(presetKey, (pct, label) => {
+            if (stillSelected()) this._emit('loading', { loading: true, text: `正在本地渲染 ${label} 离线测试流 (${pct}%)...` });
+          });
+          if (!stillSelected()) return;
+          this.video.removeAttribute('crossorigin');
+          this.video.src = generated.objectUrl;
+          this.video.load();
+          await this._waitAndFixDuration(seekTo);
+          if (!stillSelected()) return;
+          this._emit('mediaLoaded', { title: this.currentTitle, corsRestricted: false });
+          if (autoPlay) this._requestPlay();
+        } finally {
+          if (stillSelected()) this._emit('loading', { loading: false });
         }
         return;
       }
 
-      // 2. HLS (.m3u8) Stream
-      const isHls = streamObj.type === 'hls' || /\.m3u8(\?|$)/i.test(streamObj.url);
-      if (isHls) {
-        this.video.crossOrigin = 'anonymous';
-        if (global.Hls && global.Hls.isSupported()) {
-          this.decoderEngine = 'HLS.js (MSE 在线解码)';
-          const hls = new global.Hls({
-            enableWorker: true,
-            backBufferLength: 90,
-            maxBufferLength: 30,
-            xhrSetup: (xhr) => {
-              xhr.withCredentials = false;
-            }
-          });
-          this.hls = hls;
-          hls.loadSource(streamObj.url);
-          hls.attachMedia(this.video);
+      // Each attempt owns its callbacks so a late manifest cannot replace a newer selection.
+      tried.add(stream.url);
+      const source = { stream, tried, seekTo, autoPlay, variant, ready: false };
+      this.source = source;
+      this._watchStartup(source);
+      const isHls = stream.type === 'hls' || /\.m3u8(?:[?#]|$)/i.test(stream.url);
+      const nativeHls = isHls && this.video.canPlayType('application/vnd.apple.mpegurl');
+      if (plain) this.video.removeAttribute('crossorigin');
+      else this.video.crossOrigin = 'anonymous';
+      this.corsRestricted = plain;
 
-          hls.on(global.Hls.Events.MANIFEST_PARSED, (_, data) => {
-            this._emit('loading', { loading: false });
-            this._emit('mediaLoaded', { title: this.currentTitle, corsRestricted: false });
-            const levels = (data && data.levels) || hls.levels || [];
-            const qualityOpts = [{ value: 'hls:-1', label: '自动 (ABR)' }];
-            levels.forEach((lvl, idx) => {
-              const hLabel = lvl.height ? `${lvl.height}P` : `档位 ${idx + 1}`;
-              const kbps = lvl.bitrate ? `${Math.round(lvl.bitrate / 1000)} kbps` : '';
-              qualityOpts.push({
-                value: `hls:${idx}`,
-                label: kbps ? `${hLabel} · ${kbps}` : hLabel
-              });
-            });
-            // Also append alternative streams in the same catalog item if any
-            if (this.currentItemStreams.length > 1) {
-              this.currentItemStreams.forEach((st, sIdx) => {
-                if (sIdx !== this.activeStreamIndex) {
-                  qualityOpts.push({ value: `src:${sIdx}`, label: `切换源: ${st.label}` });
-                }
-              });
-            }
-            this._emit('qualitiesChanged', { mode: 'hls', options: qualityOpts, selected: 'hls:-1' });
-            if (seekTo > 0) this.video.currentTime = seekTo;
-            this.applySpeed(this.playbackRate, this.preservesPitch);
-            if (autoPlay) this.video.play().catch(() => {});
-          });
-
-          hls.on(global.Hls.Events.LEVEL_SWITCHED, () => {
-            this._emit('telemetry', this.getTelemetry());
-          });
-
-          hls.on(global.Hls.Events.ERROR, (_, data) => {
-            if (!data || !data.fatal) return;
-            if (data.type === global.Hls.ErrorTypes.NETWORK_ERROR) {
-              this._emit('toast', { type: 'warn', text: 'HLS 网络分片重试中...' });
-              hls.startLoad();
-            } else if (data.type === global.Hls.ErrorTypes.MEDIA_ERROR) {
-              hls.recoverMediaError();
-            } else {
-              this._destroyHls();
-              this._emit('loading', { loading: false });
-              this._emit('error', { message: `HLS 解码失败：${data.details || '请检查地址或跨域配置'}` });
-            }
-          });
-          return;
+      if (isHls && !(isIOS && nativeHls) && global.Hls && global.Hls.isSupported()) {
+        try {
+          this._startHls(source);
+        } catch (_) {
+          this._sourceFailed(source, 'HLS 解码器初始化失败');
         }
-
-        if (this.video.canPlayType('application/vnd.apple.mpegurl')) {
-          this.decoderEngine = isIOS ? 'iOS Safari 原生 HLS 解码' : 'Safari 原生 HLS 解码';
-          this.iosHlsMasterUrl = streamObj.url;
-          this.iosHlsVariants = [];
-          this.iosHlsSelected = 'ioshls:master';
-          await this._loadDirectVideoWithCorsFallback(streamObj.url, seekTo, autoPlay);
-          this._emitIosHlsQualities();
-          // Parse master m3u8 variants in background to enable manual quality switching on iPhone Safari
-          parseHlsMasterVariants(streamObj.url).then((variants) => {
-            if (this.iosHlsMasterUrl === streamObj.url && variants.length > 0) {
-              this.iosHlsVariants = variants;
-              this._emitIosHlsQualities();
-            }
-          });
-          return;
-        }
-
-        this._emit('loading', { loading: false });
-        throw new Error('HLS.js 尚未加载完成且浏览器不支持原生 HLS，请确认网络或刷新页面');
+        return;
       }
+      if (isHls) {
+        if (!nativeHls) {
+          this._sourceFailed(source, '暂时无法加载 HLS 解码器');
+          return;
+        }
+        this.decoderEngine = isIOS ? 'iOS Safari 原生 HLS 解码' : '浏览器原生 HLS 解码';
+        this.iosHlsMasterUrl = stream.url;
+        this.iosHlsVariants = variant ? variant.levels : [];
+        this.iosHlsSelected = variant ? variant.value : 'ioshls:master';
+        this._emitIosHlsQualities();
+        if (!variant && !plain) {
+          parseHlsMasterVariants(stream.url).then((levels) => {
+            if (this.source !== source || !levels.length) return;
+            this.iosHlsVariants = levels;
+            this._emitIosHlsQualities();
+          });
+        }
+      } else {
+        this.decoderEngine = 'HTML5 原生软硬解码';
+      }
+      // Safari needs play() in the original tap handler, before waiting for metadata.
+      this.video.src = variant ? variant.url : stream.url;
+      this.video.load();
+      if (autoPlay) this._requestPlay();
+    }
 
-      // 3. Direct MP4 / WebM / OGV Stream
-      this.decoderEngine = 'HTML5 原生软硬解码';
-      await this._loadDirectVideoWithCorsFallback(streamObj.url, seekTo, autoPlay);
-      this._emitMultiSourceQualities();
+    _startHls(source) {
+      this.decoderEngine = 'HLS.js (MSE 在线解码)';
+      const hls = new global.Hls({
+        enableWorker: true, backBufferLength: 90, maxBufferLength: 30,
+        startPosition: source.seekTo || -1
+      });
+      this.hls = hls;
+      hls.on(global.Hls.Events.MANIFEST_PARSED, (_, data) => {
+        if (this.source !== source) return;
+        const options = [{ value: 'hls:-1', label: '自动 (ABR)' }];
+        (data.levels || hls.levels || []).forEach((lvl, idx) => {
+          const height = lvl.height ? `${lvl.height}P` : `档位 ${idx + 1}`;
+          const kbps = lvl.bitrate ? ` · ${Math.round(lvl.bitrate / 1000)} kbps` : '';
+          options.push({ value: `hls:${idx}`, label: height + kbps });
+        });
+        this._emitHlsQualities(options, 'hls:-1');
+        if (source.autoPlay) this._requestPlay();
+      });
+      hls.on(global.Hls.Events.LEVEL_SWITCHED, () => {
+        if (this.source === source) this._emit('telemetry', this.getTelemetry());
+      });
+      hls.on(global.Hls.Events.ERROR, (_, data) => {
+        if (!data.fatal || this.source !== source) return;
+        const status = data.response && data.response.code;
+        const reason = status ? `HLS 请求失败 (HTTP ${status})` : 'HLS 播放失败，请检查播放列表和跨域权限';
+        this._sourceFailed(source, reason);
+      });
+      hls.attachMedia(this.video);
+      hls.loadSource(source.stream.url);
     }
 
     async _waitAndFixDuration(seekTo) {
@@ -590,46 +671,13 @@
       this.applySpeed(this.playbackRate, this.preservesPitch);
     }
 
-    async _loadDirectVideoWithCorsFallback(url, seekTo, autoPlay) {
-      const v = this.video;
-      const attempt = (useCors) => new Promise((resolve, reject) => {
-        const cleanup = () => {
-          v.removeEventListener('loadedmetadata', onOk);
-          v.removeEventListener('error', onErr);
-        };
-        const onOk = () => { cleanup(); resolve(); };
-        const onErr = () => { cleanup(); reject(new Error('load failed')); };
-        v.addEventListener('loadedmetadata', onOk);
-        v.addEventListener('error', onErr);
-        if (useCors) {
-          v.crossOrigin = 'anonymous';
-        } else {
-          v.removeAttribute('crossorigin');
+    _emitHlsQualities(options, selected) {
+      this.currentItemStreams.forEach((st, idx) => {
+        if (idx !== this.activeStreamIndex) {
+          options.push({ value: `src:${idx}`, label: `切换源: ${st.label}` });
         }
-        v.src = url;
-        v.load();
       });
-
-      try {
-        await attempt(true);
-        this.corsRestricted = false;
-      } catch (_) {
-        // Fallback without CORS so playback still works even if remote server omits Access-Control-Allow-Origin
-        await attempt(false);
-        this.corsRestricted = true;
-        this._emit('toast', {
-          type: 'warn',
-          text: '该远端视频未开启 CORS 跨域头，已回退为兼容播放模式（播放正常，但浏览器会限制 Canvas 截图）'
-        });
-      }
-
-      if (seekTo > 0 && Number.isFinite(v.duration)) {
-        v.currentTime = Math.min(seekTo, Math.max(0, v.duration - 0.1));
-      }
-      this.applySpeed(this.playbackRate, this.preservesPitch);
-      this._emit('loading', { loading: false });
-      this._emit('mediaLoaded', { title: this.currentTitle, corsRestricted: this.corsRestricted });
-      if (autoPlay) v.play().catch(() => {});
+      this._emit('qualitiesChanged', { mode: 'hls', options, selected });
     }
 
     _emitIosHlsQualities() {
@@ -637,18 +685,7 @@
       this.iosHlsVariants.forEach((v, idx) => {
         options.push({ value: `ioshls:${idx}`, label: v.label });
       });
-      if (this.currentItemStreams.length > 1) {
-        this.currentItemStreams.forEach((st, sIdx) => {
-          if (sIdx !== this.activeStreamIndex) {
-            options.push({ value: `src:${sIdx}`, label: `切换源: ${st.label}` });
-          }
-        });
-      }
-      this._emit('qualitiesChanged', {
-        mode: 'ios-hls',
-        options,
-        selected: this.iosHlsSelected
-      });
+      this._emitHlsQualities(options, this.iosHlsSelected);
     }
 
     _emitMultiSourceQualities() {
@@ -665,23 +702,18 @@
 
     async selectQuality(value) {
       if (!value) return;
+      const wasPlaying = this.source ? this.source.autoPlay : !this.video.paused;
+      const prevTime = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
       if (value.startsWith('ioshls:') && this.iosHlsMasterUrl) {
         const key = value.slice(7);
         const targetUrl = key === 'master'
           ? this.iosHlsMasterUrl
           : (this.iosHlsVariants[Number(key)] && this.iosHlsVariants[Number(key)].url);
         if (!targetUrl) return;
-        const prevTime = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
-        const wasPlaying = !this.video.paused;
-        this.iosHlsSelected = value;
-        this._emit('loading', { loading: true, text: '切换 HLS 清晰度中...' });
-        await this._loadDirectVideoWithCorsFallback(targetUrl, prevTime, wasPlaying);
-        this._emitIosHlsQualities();
-        const label = key === 'master'
-          ? '自动自适应 (ABR)'
-          : (this.iosHlsVariants[Number(key)] ? this.iosHlsVariants[Number(key)].label : '指定清晰度');
-        this._emit('toast', { type: 'success', text: `已切换清晰度：${label}` });
-        return;
+        return this._loadStream(this.currentItemStreams[this.activeStreamIndex], {
+          seekTo: prevTime, autoPlay: wasPlaying,
+          variant: { url: targetUrl, levels: this.iosHlsVariants, value }
+        });
       }
       if (value.startsWith('hls:') && this.hls) {
         const levelIndex = Number(value.slice(4));
@@ -698,11 +730,8 @@
       if (value.startsWith('src:')) {
         const idx = Number(value.slice(4));
         if (idx >= 0 && idx < this.currentItemStreams.length) {
-          const prevTime = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
-          const wasPlaying = !this.video.paused;
           this.activeStreamIndex = idx;
           await this._loadStream(this.currentItemStreams[idx], { seekTo: prevTime, autoPlay: wasPlaying });
-          this._emit('toast', { type: 'success', text: `已切换清晰度：${this.currentItemStreams[idx].label}` });
         }
       }
     }
@@ -754,8 +783,14 @@
     togglePlay() {
       if (!this.video.src && !this.hls) return;
       if (this.video.paused || this.video.ended) {
-        this.video.play().catch(() => {});
+        if (this.source) this.source.autoPlay = true;
+        this._requestPlay();
       } else {
+        if (this.source) {
+          this.source.autoPlay = false;
+          clearTimeout(this.source.timer);
+          this._emit('loading', { loading: false });
+        }
         this.video.pause();
       }
     }

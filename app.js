@@ -43,6 +43,9 @@
     btnQuickSynthetic: $('btnQuickSynthetic'),
     playerLoading: $('playerLoading'),
     playerLoadingText: $('playerLoadingText'),
+    playPrompt: $('playPrompt'),
+    playPromptText: $('playPromptText'),
+    btnResume: $('btnResume'),
     captureFlash: $('captureFlash'),
 
     decoderHud: $('decoderHud'),
@@ -146,7 +149,10 @@
     serverModeBadge: $('serverModeBadge'),
     searchForm: $('searchForm'),
     searchInput: $('searchInput'),
-    btnSearch: $('btnSearch'),
+    btnMoreResults: $('btnMoreResults'),
+    quickTags: $('quickTags'),
+    webSearchLinks: $('webSearchLinks'),
+    searchWarning: $('searchWarning'),
     searchStatusText: $('searchStatusText'),
     resultsList: $('resultsList'),
 
@@ -181,7 +187,8 @@
   };
 
   let activeSourceFilter = 'all';
-  let currentResults = [];
+  let playbackChoice = 0;
+  let searchSession = null;
   let activeLightboxShot = null;
   let isSeeking = false;
   let pinnedTimestamps = [];
@@ -237,12 +244,24 @@
   /* ================= Player & Studio Init ================= */
   const player = new OnlineDecoderPlayer(els.videoPlayer, {
     stateChange: ({ state }) => {
+      if (state === 'playing') els.playPrompt.classList.add('hidden');
       els.playerStatusDot.className = `status-dot ${state}`;
       els.playPauseIcon.textContent = state === 'playing' ? '⏸' : '▶';
     },
     loading: ({ loading, text }) => {
       els.playerLoading.classList.toggle('hidden', !loading);
       if (text) els.playerLoadingText.textContent = text;
+    },
+    playPrompt: (prompt) => {
+      els.playPrompt.classList.toggle('hidden', !prompt);
+      if (!prompt) return;
+      els.playerPlaceholder.classList.add('hidden');
+      els.currentMediaTitle.textContent = player.currentTitle;
+      els.playPromptText.textContent = prompt.text;
+      els.btnResume.textContent = prompt.retry ? '重新加载' : '点击播放';
+      els.btnResume.dataset.action = prompt.retry ? 'retry' : 'play';
+      els.playerStatusDot.className = prompt.retry ? 'status-dot error' : 'status-dot paused';
+      els.playPauseIcon.textContent = '▶';
     },
     mediaLoaded: ({ title, corsRestricted }) => {
       els.playerPlaceholder.classList.add('hidden');
@@ -552,19 +571,34 @@
   }
 
   /* ================= Search & Results Rendering ================= */
+  function revealPlayer() {
+    const rect = els.videoDropZone.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > window.innerHeight) {
+      els.videoDropZone.scrollIntoView({ block: 'center' });
+    }
+  }
+
+  async function playItem(item, index = 0) {
+    playbackChoice++;
+    revealPlayer();
+    try {
+      await player.loadMediaItem(item, index);
+    } catch (err) {
+      showToast(err.message || '加载视频失败', 'error');
+    }
+  }
+
   function createResultCard(item) {
     const card = document.createElement('article');
     card.className = 'result-card';
+    card.dataset.source = item.source;
 
-    const badgeClass = item.source === 'archive' ? 'archive' : (item.source === 'custom' ? 'custom' : 'builtin');
-    const yearStr = item.year ? `<span class="src-badge">${item.year}</span>` : '';
-
+    const badgeClass = ['archive', 'custom', 'commons', 'dailymotion'].includes(item.source) ? item.source : 'builtin';
     card.innerHTML = `
       <div class="result-top">
         <h3 class="result-title"></h3>
         <div class="result-badges">
-          <span class="src-badge ${badgeClass}">${item.sourceLabel}</span>
-          ${yearStr}
+          <span class="src-badge ${badgeClass}"></span>
         </div>
       </div>
       <p class="result-desc"></p>
@@ -575,6 +609,13 @@
 
     card.querySelector('.result-title').textContent = item.title;
     card.querySelector('.result-desc').textContent = item.description || '暂无简介';
+    card.querySelector('.src-badge').textContent = item.sourceLabel;
+    if (item.year) {
+      const year = document.createElement('span');
+      year.className = 'src-badge';
+      year.textContent = item.year;
+      card.querySelector('.result-badges').appendChild(year);
+    }
 
     const streamsBox = card.querySelector('.result-streams');
     const downloadsBox = card.querySelector('.result-downloads');
@@ -584,29 +625,35 @@
       streamsBox.innerHTML = '';
       downloadsBox.innerHTML = '';
 
-      if (item.streams && item.streams.length) {
+      if (item.watchUrl) {
+        const link = document.createElement('a');
+        link.className = 'stream-btn';
+        link.href = item.watchUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = '原站观看 ↗';
+        streamsBox.appendChild(link);
+      } else if (item.streams && item.streams.length) {
         item.streams.forEach((st, idx) => {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'stream-btn';
           btn.textContent = `▶ ${st.label}`;
-          btn.addEventListener('click', async () => {
-            try {
-              await player.loadMediaItem(item, idx);
-            } catch (err) {
-              showToast(err.message || '加载视频失败', 'error');
-            }
-          });
+          btn.addEventListener('click', () => playItem(item, idx));
           streamsBox.appendChild(btn);
         });
+      } else if (item.resolved || !item.archiveId) {
+        streamsBox.textContent = '没有可直接播放的视频，请查看资源详情或用下载器打开磁力链。';
       }
 
       if (item.archiveId && !item.resolved) {
         const resolveBtn = document.createElement('button');
         resolveBtn.type = 'button';
-        resolveBtn.className = 'magnet-btn';
-        resolveBtn.textContent = item.streams.length ? '🧲 解析公共磁力链与更多清晰度' : '🔍 解析在线源与磁力链';
+        const playAfterResolve = !item.streams.length;
+        resolveBtn.className = playAfterResolve ? 'stream-btn' : 'magnet-btn';
+        resolveBtn.textContent = playAfterResolve ? '▶ 解析并在线播放' : '🧲 解析公共磁力链与更多清晰度';
         resolveBtn.addEventListener('click', async () => {
+          const choice = playAfterResolve ? ++playbackChoice : null;
           resolveBtn.disabled = true;
           resolveBtn.textContent = '解析中...';
           try {
@@ -619,20 +666,28 @@
             if (details.torrentUrl) item.torrentUrl = details.torrentUrl;
             item.resolved = true;
             renderStreamsAndDownloads();
+            if (!item.streams.length) {
+              showToast('该馆藏没有公开的视频直链，可查看馆藏页。', 'warn');
+              return;
+            }
+            if (playAfterResolve) {
+              if (choice === playbackChoice && card.isConnected) playItem(item);
+              return;
+            }
             showToast(
               `解析完成：发现 ${details.streams.length} 个在线源${details.magnet ? ' + 1 条公共磁力链' : ''}`,
               'success'
             );
           } catch (err) {
             resolveBtn.disabled = false;
-            resolveBtn.textContent = '重试解析 Archive 资源';
+            resolveBtn.textContent = playAfterResolve ? '重试解析并播放' : '重试解析 Archive 资源';
             showToast(err.message || '解析失败', 'error');
           }
         });
         downloadsBox.appendChild(resolveBtn);
       }
 
-      if (item.magnet) {
+      if (/^magnet:\?/i.test(item.magnet)) {
         const copyBtn = document.createElement('button');
         copyBtn.type = 'button';
         copyBtn.className = 'magnet-btn';
@@ -657,7 +712,7 @@
         downloadsBox.appendChild(peekBtn);
       }
 
-      if (item.torrentUrl) {
+      if (/^https?:\/\//i.test(item.torrentUrl)) {
         const tLink = document.createElement('a');
         tLink.className = 'link-btn';
         tLink.href = item.torrentUrl;
@@ -667,7 +722,7 @@
         downloadsBox.appendChild(tLink);
       }
 
-      if (item.downloadUrl) {
+      if (/^https?:\/\//i.test(item.downloadUrl)) {
         const dLink = document.createElement('a');
         dLink.className = 'link-btn';
         dLink.href = item.downloadUrl;
@@ -682,42 +737,108 @@
     return card;
   }
 
-  async function executeSearch(query) {
+  function setSourceFilter(source) {
+    activeSourceFilter = source;
+    document.querySelectorAll('.source-filters .chip').forEach((chip) => {
+      const selected = chip.dataset.source === source;
+      chip.classList.toggle('active', selected);
+      chip.setAttribute('aria-pressed', String(selected));
+    });
+  }
+
+  function showWebSearchLinks(query) {
+    const nav = els.webSearchLinks;
+    nav.replaceChildren();
+    nav.classList.toggle('hidden', !query);
+    if (!query) return;
+    const term = encodeURIComponent(query);
+    const destinations = [
+      ['必应视频', `https://www.bing.com/videos/search?q=${term}`],
+      ['哔哩哔哩', `https://search.bilibili.com/all?keyword=${term}`],
+      ['腾讯视频', `https://v.qq.com/x/search/?q=${term}`],
+      ['爱奇艺', `https://so.iqiyi.com/so/q_${term}`],
+      ['优酷', `https://so.youku.com/search_video/q_${term}`],
+      ['YouTube', `https://www.youtube.com/results?search_query=${term}`]
+    ];
+    const label = document.createElement('span');
+    label.className = 'tag-label';
+    label.textContent = '去其他网站搜';
+    nav.appendChild(label);
+    for (const [name, url] of destinations) {
+      const link = document.createElement('a');
+      link.className = 'mini-tag';
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = name + ' ↗';
+      nav.appendChild(link);
+    }
+  }
+
+  function isLink(text) {
+    return /^(?:[a-z][a-z0-9+.-]*:\/\/|magnet:|data:|blob:|www\.)/i.test(text);
+  }
+
+  async function executeSearch(query, more = false) {
     const q = String(query || '').trim();
-    els.btnSearch.disabled = true;
-    els.btnSearch.textContent = '检索中...';
-    els.searchStatusText.textContent = q
-      ? `正在按名称检索 “${q}” 的在线源与合规磁力链...`
-      : '正在加载合规片单列表...';
-
-    try {
-      const { items, warnings } = await Catalog.searchAll(q, activeSourceFilter);
-      currentResults = items;
-      els.resultsList.innerHTML = '';
-
-      if (!items.length) {
-        els.resultsList.innerHTML = `
-          <div class="result-card">
-            <p class="result-desc" style="-webkit-line-clamp: unset;">
-              未检索到匹配 “${q}” 的条目。您可以尝试英文片名（如 <code>Big Buck Bunny</code>、<code>NASA</code>、<code>Chaplin</code>），
-              或点击右上角“管理自定义源”导入您自己的片单，也可直接在顶部栏粘贴 <code>.m3u8 / .mp4</code> 地址或拖入本地视频。
-            </p>
-          </div>
-        `;
-      } else {
-        items.forEach((item) => els.resultsList.appendChild(createResultCard(item)));
+    if (isLink(q)) {
+      if (!more) {
+        els.directUrlInput.value = q;
+        els.btnPlayDirectUrl.textContent = '在线播放';
+        els.btnPlayDirectUrl.click();
       }
+      return;
+    }
+    if (!more) {
+      searchSession?.controller.abort();
+      searchSession = { controller: new AbortController(), query: q, seen: new Set(), network: 0 };
+      els.resultsList.replaceChildren();
+      els.resultsList.scrollTop = 0;
+      els.quickTags.classList.toggle('hidden', Boolean(q));
+      showWebSearchLinks(q && !['builtin', 'custom'].includes(activeSourceFilter) ? q : '');
+    }
+    const session = searchSession;
+    const { signal } = session.controller;
+    els.btnMoreResults.classList.add('hidden');
+    els.searchWarning.textContent = '';
+    els.resultsList.setAttribute('aria-busy', 'true');
+    const caption = () => session.seen.size === session.network
+      ? `“${q}” · 已显示 ${session.network} 条网络视频`
+      : `“${q}” · 已显示 ${session.seen.size} 条，其中网络视频 ${session.network} 条`;
+    els.searchStatusText.textContent = more ? '正在加载更多结果…' : '正在搜索…';
 
-      let statusMsg = q
-        ? `共找到 ${items.length} 条与 “${q}” 相关的结果`
-        : `当前展示 ${items.length} 条可用媒体（输入关键词将同步检索 Internet Archive 公共库）`;
-      if (warnings.length) {
-        statusMsg += ` · 提示：${warnings[0]}`;
+    const { warnings, next } = await Catalog.searchAll(q, activeSourceFilter, {
+      signal, pages: session.pages,
+      onBatch(items) {
+        if (signal.aborted) return;
+        const cards = document.createDocumentFragment();
+        for (const item of items) {
+          const key = `${item.source}:${item.id}`;
+          if (session.seen.has(key)) continue;
+          session.seen.add(key);
+          if (['commons', 'archive', 'dailymotion'].includes(item.source)) session.network++;
+          cards.appendChild(createResultCard(item));
+        }
+        els.resultsList.appendChild(cards);
+        els.searchStatusText.textContent = caption() + ' · 搜索中…';
       }
-      els.searchStatusText.textContent = statusMsg;
-    } finally {
-      els.btnSearch.disabled = false;
-      els.btnSearch.textContent = '检索';
+    });
+    if (signal.aborted) return;
+    session.pages = next;
+    els.resultsList.setAttribute('aria-busy', 'false');
+    els.btnMoreResults.classList.toggle('hidden', !Object.keys(next).length);
+    els.searchWarning.textContent = warnings.join(' · ');
+    if (!q) {
+      els.searchStatusText.textContent = activeSourceFilter === 'all'
+        ? '输入关键词，同时搜维基共享、Archive、Dailymotion 和本地片单。'
+        : (session.seen.size ? `当前显示 ${session.seen.size} 条` : '请输入关键词搜索所选来源。');
+    } else if (session.seen.size) {
+      els.searchStatusText.textContent = ['builtin', 'custom'].includes(activeSourceFilter)
+        ? `“${q}” · 已显示 ${session.seen.size} 条` : caption();
+    } else {
+      els.searchStatusText.textContent = warnings.length
+        ? '搜索未完整返回，请重试或更换来源。'
+        : `没有找到“${q}”，请试试更短的关键词或切换来源。`;
     }
   }
 
@@ -743,13 +864,30 @@
   /* ================= Event Wiring ================= */
   function bindEvents() {
     // Top Quick Loader
+    els.directUrlInput.addEventListener('input', () => {
+      els.btnPlayDirectUrl.textContent = isLink(els.directUrlInput.value.trim()) ? '在线播放' : '搜索';
+    });
     els.btnPlayDirectUrl.addEventListener('click', async () => {
       const url = els.directUrlInput.value.trim();
-      if (!url) {
-        showToast('请先粘贴视频流地址（.m3u8 / .mp4 / .webm）', 'warn');
+      if (!isLink(url)) {
+        setSourceFilter('all');
+        els.searchInput.value = url;
+        els.directUrlInput.blur();
+        executeSearch(url);
+        els.searchForm.scrollIntoView({ block: 'start' });
+        if (!url) els.searchInput.focus({ preventScroll: true });
         return;
       }
+      const choice = ++playbackChoice;
       try {
+        const archivePage = url.match(/^https?:\/\/(?:www\.)?archive\.org\/details\/([\w.-]+)(?:[/?#]|$)/i);
+        if (archivePage) {
+          showToast('正在解析 Archive 馆藏…');
+          const details = await Catalog.resolveArchiveItemDetails(archivePage[1]);
+          if (choice === playbackChoice) await playItem(details);
+          return;
+        }
+        revealPlayer();
         await player.loadDirectUrl(url);
       } catch (err) {
         showToast(err.message || '直链加载失败', 'error');
@@ -757,40 +895,28 @@
     });
 
     els.directUrlInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') els.btnPlayDirectUrl.click();
+      if (e.key === 'Enter' && !e.isComposing) els.btnPlayDirectUrl.click();
     });
 
     els.localFileInput.addEventListener('change', (e) => {
       const file = e.target.files && e.target.files[0];
       if (file) {
+        playbackChoice++;
         player.loadLocalFile(file);
         showToast(`已载入本地视频：${file.name}`, 'success');
       }
       e.target.value = '';
     });
 
-    const launchSynthetic = async () => {
+    const launchSynthetic = () => {
       const item = Catalog.BUILTIN_CATALOG.find((x) => x.id === 'builtin-synthetic');
-      if (item) {
-        try {
-          await player.loadMediaItem(item, 0);
-        } catch (err) {
-          showToast(err.message || '离线测试流启动失败', 'error');
-        }
-      }
+      if (item) playItem(item);
     };
 
     els.btnSyntheticTest.addEventListener('click', launchSynthetic);
     els.btnQuickSynthetic.addEventListener('click', launchSynthetic);
 
-    els.btnQuickDemoHls.addEventListener('click', async () => {
-      const item = Catalog.BUILTIN_CATALOG[0];
-      try {
-        await player.loadMediaItem(item, 0);
-      } catch (err) {
-        showToast(err.message || '演示流加载失败', 'error');
-      }
-    });
+    els.btnQuickDemoHls.addEventListener('click', () => playItem(Catalog.BUILTIN_CATALOG[0]));
 
     // Drag & drop local video onto player viewport
     ['dragenter', 'dragover'].forEach((evt) => {
@@ -808,6 +934,7 @@
     els.videoDropZone.addEventListener('drop', (e) => {
       const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
       if (file) {
+        playbackChoice++;
         player.loadLocalFile(file);
         showToast(`已拖入本地视频：${file.name}`, 'success');
       }
@@ -876,6 +1003,14 @@
     });
 
     // Video Click Play/Pause
+    els.btnResume.addEventListener('click', () => {
+      playbackChoice++;
+      if (els.btnResume.dataset.action === 'retry') {
+        player.retry().catch((err) => showToast(err.message, 'error'));
+      } else {
+        player.togglePlay();
+      }
+    });
     els.videoPlayer.addEventListener('click', () => player.togglePlay());
 
     // Timeline Seek
@@ -927,6 +1062,7 @@
 
     // Quality Switch
     els.qualitySelect.addEventListener('change', (e) => {
+      playbackChoice++;
       player.selectQuality(e.target.value).catch((err) => showToast(err.message || '切换清晰度失败', 'error'));
     });
 
@@ -1257,18 +1393,20 @@
     // Search Form & Filters
     els.searchForm.addEventListener('submit', (e) => {
       e.preventDefault();
+      els.searchInput.blur();
       executeSearch(els.searchInput.value);
     });
 
+    els.btnMoreResults.addEventListener('click', () => executeSearch(searchSession.query, true));
+
     document.querySelectorAll('.source-filters .chip').forEach((chip) => {
       chip.addEventListener('click', () => {
-        activeSourceFilter = chip.dataset.source;
-        document.querySelectorAll('.source-filters .chip').forEach((c) => c.classList.toggle('active', c === chip));
+        setSourceFilter(chip.dataset.source);
         executeSearch(els.searchInput.value);
       });
     });
 
-    document.querySelectorAll('.mini-tag').forEach((tag) => {
+    document.querySelectorAll('.mini-tag[data-query]').forEach((tag) => {
       tag.addEventListener('click', () => {
         els.searchInput.value = tag.dataset.query;
         executeSearch(tag.dataset.query);
@@ -1416,7 +1554,7 @@
     refreshCustomStats();
     const health = await Catalog.detectLocalRelay();
     if (health && health.staticHost) {
-      els.serverModeBadge.textContent = '纯前端 · 仅存手机本地';
+      els.serverModeBadge.textContent = '网页版';
       els.serverModeBadge.classList.add('online');
     } else if (health && health.ok) {
       els.serverModeBadge.textContent = health.lanMode ? '局域网服务已就绪' : '本地服务已连接';

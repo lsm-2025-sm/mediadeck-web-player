@@ -9,21 +9,11 @@
   <meta name="theme-color" content="#0b0e14" />
   <meta name="format-detection" content="telephone=no" />
   <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icons/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png" />
   <title>媒析视界 · 媒体检索与在线解码播放器</title>
   <link rel="stylesheet" href="./styles.css" />
-  <!-- HLS.js for browser MSE HLS decoding with fallback CDN -->
-  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" defer onerror="window.__loadHlsFallback && window.__loadHlsFallback()"></script>
-  <script>
-    window.__loadHlsFallback = function () {
-      if (window.__hlsFallbackTried) return;
-      window.__hlsFallbackTried = true;
-      var s = document.createElement('script');
-      s.src = 'https://unpkg.com/hls.js@1.5.17/dist/hls.min.js';
-      s.defer = true;
-      document.head.appendChild(s);
-    };
-  </script>
+  <link rel="preload" href="./vendor/hls.js-1.5.17/hls.min.js" as="script" />
 </head>
 <body>
   <div class="app-shell">
@@ -47,20 +37,22 @@
         </div>
         <div>
           <h1 class="brand-title">媒析视界 <span class="brand-tag">MediaDeck</span></h1>
-          <p class="brand-sub">合规公共媒体检索 · 浏览器在线解码 · 精密截图工作台</p>
+          <p class="brand-sub">网络视频检索 · 在线播放 · 截图与剪辑</p>
         </div>
       </div>
 
+      <a class="btn btn-secondary jump-to-search" href="#searchForm">联网搜索 ↓</a>
       <div class="quick-loader">
         <div class="url-input-group">
           <input
             id="directUrlInput"
             type="text"
             class="input-control"
-            placeholder="粘贴在线视频地址（.m3u8 / .mp4 / .webm）直接解码播放..."
+            placeholder="输入关键词或粘贴视频直链"
+            aria-label="输入关键词联网搜索，或粘贴视频直链、Archive 馆藏页播放"
             autocomplete="off"
           />
-          <button id="btnPlayDirectUrl" class="btn btn-primary" type="button">直接解码</button>
+          <button id="btnPlayDirectUrl" class="btn btn-primary" type="button">搜索</button>
         </div>
         <div class="quick-actions">
           <label class="btn btn-secondary file-btn" title="选择本地视频文件在浏览器内解码播放与截图">
@@ -90,7 +82,7 @@
             <div class="now-playing">
               <span id="playerStatusDot" class="status-dot idle"></span>
               <div class="now-playing-text">
-                <h2 id="currentMediaTitle" class="media-title">未加载媒体 · 请从右侧检索或拖入本地视频</h2>
+                <h2 id="currentMediaTitle" class="media-title">未加载媒体 · 请检索资源或选择本地视频</h2>
                 <div class="media-meta-row">
                   <span id="badgeDecoder" class="meta-pill">引擎: 待机</span>
                   <span id="badgeResolution" class="meta-pill">分辨率: --</span>
@@ -142,9 +134,13 @@
               </div>
 
               <!-- Loading Spinner -->
-              <div id="playerLoading" class="player-loading hidden">
+              <div id="playerLoading" class="player-loading hidden" role="status">
                 <div class="spinner"></div>
                 <span id="playerLoadingText">正在初始化解码器...</span>
+              </div>
+              <div id="playPrompt" class="player-loading play-prompt hidden" role="status">
+                <span id="playPromptText"></span>
+                <button id="btnResume" type="button" class="btn btn-primary">点击播放</button>
               </div>
 
               <!-- Capture Flash Effect -->
@@ -523,46 +519,50 @@
       <aside class="search-column">
         <div class="card search-card">
           <div class="search-head">
-            <h2>按名称自动检索资源</h2>
+            <h2>网络视频检索</h2>
             <span id="serverModeBadge" class="mode-pill" title="启动本地 server.py 后可获得更稳定的 Archive.org API 检索">纯前端模式</span>
           </div>
 
           <form id="searchForm" class="search-form">
             <input
               id="searchInput"
-              type="text"
+              type="search"
               class="input-control"
-              placeholder="输入片名/关键词（如 Big Buck Bunny、Sintel、NASA、Chaplin）"
+              placeholder="输入中英文片名、人物或关键词"
+              aria-label="视频搜索关键词"
+              enterkeyhint="search"
               autocomplete="off"
             />
-            <button id="btnSearch" class="btn btn-primary" type="submit">检索</button>
+            <button id="btnSearch" class="btn btn-primary" type="submit">搜索</button>
           </form>
 
           <div class="source-filters" role="group" aria-label="检索来源筛选">
-            <button class="chip active" data-source="all" type="button">全部合规源</button>
-            <button class="chip" data-source="builtin" type="button">开源演示库</button>
-            <button class="chip" data-source="archive" type="button">Internet Archive</button>
-            <button class="chip" data-source="custom" type="button">自定义片单</button>
+            <button class="chip active" data-source="all" type="button" aria-pressed="true">综合</button>
+            <button class="chip" data-source="commons" type="button">维基共享</button>
+            <button class="chip" data-source="archive" type="button">Archive</button>
+            <button class="chip" data-source="dailymotion" type="button">Dailymotion</button>
+            <button class="chip" data-source="builtin" type="button">内置</button>
+            <button class="chip" data-source="custom" type="button">自定义</button>
           </div>
 
-          <div class="quick-tags">
-            <span class="tag-label">试试检索：</span>
+          <div id="quickTags" class="quick-tags">
+            <span class="tag-label">试试</span>
+            <button class="mini-tag" data-query="流浪地球" type="button">流浪地球</button>
+            <button class="mini-tag" data-query="熊猫" type="button">熊猫</button>
             <button class="mini-tag" data-query="Big Buck Bunny" type="button">Big Buck Bunny</button>
-            <button class="mini-tag" data-query="Sintel" type="button">Sintel</button>
-            <button class="mini-tag" data-query="Tears of Steel" type="button">Tears of Steel</button>
             <button class="mini-tag" data-query="NASA" type="button">NASA</button>
-            <button class="mini-tag" data-query="Chaplin" type="button">Chaplin</button>
           </div>
 
-          <div class="compliance-note">
-            <strong>合规与本地隐私说明：</strong>内置检索仅对接开源/公共领域媒体（Blender 开源影片、Internet Archive 公共馆藏）及您自行导入的合法片单；不抓取未授权盗版站点，也不提供 DRM 破解。<strong>🔒 手机本地存储保障：</strong>所有打开的本地视频、截取的图片、录制的短视频与自定义片单均仅在您的手机/当前设备浏览器本地处理和保存，绝不上传至 GitHub 或任何远程服务器。
-          </div>
+          <nav id="webSearchLinks" class="quick-tags hidden" aria-label="在其他网站搜索相同关键词"></nav>
 
-          <div id="searchStatusBar" class="search-status">
-            <span id="searchStatusText">已加载内置开源片单，输入名称即可同时检索在线播放源与公共领域磁力链。</span>
+          <div id="searchStatusBar" class="search-status" role="status">
+            <span id="searchStatusText">综合搜索会同时查询三个视频站点和本地片单。</span>
+            <span id="searchWarning"></span>
           </div>
 
           <div id="resultsList" class="results-list"></div>
+          <button id="btnMoreResults" class="btn btn-secondary hidden" type="button">加载更多结果</button>
+          <div class="search-privacy">搜索词会发送给所选来源。本地视频、截图和剪辑保留在你的设备上。</div>
         </div>
       </aside>
     </main>
@@ -688,6 +688,7 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
+  <script src="./vendor/hls.js-1.5.17/hls.min.js"></script>
   <script src="./catalog.js"></script>
   <script src="./player.js"></script>
   <script src="./app.js"></script>

@@ -2,11 +2,12 @@
  * sw.js - MediaDeck 离线外壳缓存 Service Worker
  * 仅缓存同源静态程序代码（HTML/CSS/JS/图标），不上传也不缓存用户任何视频、图片或剪辑产物。
  */
-const CACHE_NAME = 'mediadeck-shell-v1';
+const CACHE_NAME = 'mediadeck-shell-v3';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
+  './vendor/hls.js-1.5.17/hls.min.js',
   './catalog.js',
   './player.js',
   './app.js',
@@ -15,6 +16,7 @@ const APP_SHELL = [
   './icons/icon-192.png',
   './icons/icon-512.png'
 ];
+const shellUrls = new Set(APP_SHELL.map((path) => new URL(path, self.location.href).href));
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -25,7 +27,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => k.startsWith('mediadeck-shell-') && k !== CACHE_NAME).map((k) => caches.delete(k)))
     ).then(() => self.clients.claim())
   );
 });
@@ -33,13 +35,10 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
-  const url = new URL(req.url);
-  // Only handle same-origin static shell requests; never intercept API calls or external media streams
-  if (url.origin !== self.location.origin) return;
-  if (url.pathname.includes('/api/')) return;
+  if (!shellUrls.has(req.url)) return;
 
   event.respondWith(
-    fetch(req)
+    fetch(req, { cache: 'no-cache' })
       .then((res) => {
         if (res && res.ok && res.type === 'basic') {
           const clone = res.clone();
@@ -47,6 +46,6 @@ self.addEventListener('fetch', (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(req).then((cached) => cached || caches.match('./index.html')))
+      .catch(() => caches.open(CACHE_NAME).then((cache) => cache.match(req)))
   );
 });

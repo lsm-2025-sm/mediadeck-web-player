@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>返回媒析视界</title>
+  <script>
+    // GitHub Pages may normalize the second https:// to https:/ in a duplicated URL.
+    const home = '/mediadeck-web-player/';
+    const normalize = (path) => path.replace(/\/{2,}/g, '/').replace(/\/$/, '');
+    if (normalize(location.pathname) === normalize(home + location.origin + home)) {
+      location.replace(home);
+    }
+  </script>
+  <style>
+    body { background: #0b0e14; color: #eef2f8; font: 16px/1.6 system-ui; text-align: center; margin: 20vh 1rem; }
+    a { color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <p>这个页面地址无效。</p>
+  <a href="/mediadeck-web-player/">打开媒析视界播放器</a>
+</body>
+</html>

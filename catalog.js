@@ -3,7 +3,7 @@
  * 合规媒体检索与片单管理引擎
  * 支持：
  * 1. 内置开源 / 公共领域演示片单（含多清晰度 HLS、MP4、离线合成测试流与合规磁力链）
- * 2. Internet Archive 公共馆藏实时检索与在线流/公共磁力链解析
+ * 2. 维基共享、Internet Archive 和 Dailymotion 实时视频检索
  * 3. 用户自定义片单（本地增删、JSON/M3U8 导入导出、可选自建 JSON 检索 API）
  */
 (function (global) {
@@ -29,8 +29,8 @@
           type: 'hls'
         },
         {
-          label: '720P MP4 直链',
-          url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+          label: '720P MP4（Blender）',
+          url: 'https://video.blender.org/object-storage/web_videos/bf1f3fb5-b119-4f9f-9930-8e20e892b898-720.mp4',
           type: 'mp4'
         }
       ],
@@ -42,21 +42,21 @@
     {
       id: 'builtin-sintel',
       title: 'Sintel（辛特尔 · Blender 开源电影）',
-      aliases: ['sintel', '辛特尔', 'blender', '开源电影', '奇幻', '磁力', 'magnet', 'hls'],
+      aliases: ['sintel', '辛特尔', 'blender', '开源电影', '奇幻', '磁力', 'magnet', 'mp4', '720p'],
       source: 'builtin',
       sourceLabel: '开源演示库',
       license: 'CC BY 3.0',
       year: '2010',
-      description: 'Blender 开源 3D 奇幻动画短片。同时包含多清晰度 HLS 在线流、MP4 直链及官方开源分发 CC 磁力链。',
+      description: 'Blender 开源 3D 奇幻动画短片。提供 Blender 官方 720P MP4、WebTorrent 备用直链及开源磁力链。',
       streams: [
         {
-          label: 'HLS 自适应 (多清晰度)',
-          url: 'https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8',
-          type: 'hls'
+          label: '720P MP4（Blender）',
+          url: 'https://video.blender.org/object-storage/web_videos/0eb052d0-fd51-43e6-aa33-ecdbf77a5d40-720.mp4',
+          type: 'mp4'
         },
         {
-          label: '高清 MP4 直链',
-          url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+          label: '备用 MP4（WebTorrent）',
+          url: 'https://webtorrent.io/torrents/Sintel/Sintel.mp4',
           type: 'mp4'
         }
       ],
@@ -81,8 +81,8 @@
           type: 'hls'
         },
         {
-          label: 'MP4 直链',
-          url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+          label: '720P MP4（Blender）',
+          url: 'https://video.blender.org/object-storage/web_videos/8533ea43-4271-4a57-9694-e9d0b35e1aa1-720.mp4',
           type: 'mp4'
         }
       ],
@@ -102,8 +102,13 @@
       description: '全球首部开源 3D 动画电影，适合测试标准 MP4 浏览器解码、逐帧定位与截图拼图。',
       streams: [
         {
-          label: 'MP4 标清/高清直链',
-          url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
+          label: '720P MP4（Blender）',
+          url: 'https://video.blender.org/object-storage/web_videos/cccc3e60-0291-4ecc-aa56-39b2e2c7d0d5-720.mp4',
+          type: 'mp4'
+        },
+        {
+          label: '备用 MP4（Internet Archive）',
+          url: 'https://archive.org/download/ElephantsDream/ed_hd.mp4',
           type: 'mp4'
         }
       ],
@@ -224,7 +229,11 @@
   }
 
   function getCustomApiEndpoint() {
-    return localStorage.getItem(STORAGE_API_KEY) || '';
+    try {
+      return localStorage.getItem(STORAGE_API_KEY) || '';
+    } catch (_) {
+      return '';
+    }
   }
 
   function setCustomApiEndpoint(url) {
@@ -242,6 +251,7 @@
     if (u.includes('.m3u8')) return 'hls';
     if (u.includes('.mpd')) return 'dash';
     if (u.includes('.webm')) return 'webm';
+    if (u.includes('.ogv')) return 'ogv';
     return 'mp4';
   }
 
@@ -346,11 +356,8 @@
           year: '2026',
           license: 'Internal / CC',
           description: '支持配置多个清晰度在线播放流以及合规磁力链或下载地址',
-          streams: [
-            { label: 'HLS 自适应', url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8', type: 'hls' },
-            { label: '720P MP4', url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4', type: 'mp4' }
-          ],
-          magnet: 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel',
+          streams: BUILTIN_CATALOG[0].streams,
+          magnet: '',
           downloadUrl: 'https://peach.blender.org/download/'
         }
       ]
@@ -399,12 +406,12 @@
     const resp = await fetchWithTimeout(url, 9000);
     if (!resp.ok) throw new Error(`Archive 元数据获取失败 (${resp.status})`);
     const data = await resp.json();
-    const files = Array.isArray(data.files) ? data.files : [];
+    const files = (Array.isArray(data.files) ? data.files : [])
+      .filter((f) => f && f.name && !/^(true|1|yes)$/i.test(f.private));
 
     // Extract direct playable MP4 / WebM / OGV streams
     const playable = files
       .filter((f) => {
-        if (!f || !f.name) return false;
         const lower = f.name.toLowerCase();
         return (lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.ogv')) && !lower.includes('_thumb');
       })
@@ -417,16 +424,16 @@
         return {
           label: `${inferHeightLabel(f)} ${ext}${size ? ` (${formatBytes(size)})` : ''}`,
           url: `https://archive.org/download/${safeId}/${encodedPath}`,
-          type: ext === 'WebM' ? 'webm' : 'mp4',
+          type: ext.toLowerCase(),
           height,
           size
         };
       })
-      .sort((a, b) => (b.height - a.height) || (b.size - a.size))
+      .sort((a, b) => Number(b.type === 'mp4') - Number(a.type === 'mp4') || b.height - a.height || b.size - a.size)
       .slice(0, 5);
 
     // Extract official .torrent and btih infohash for public-domain magnet
-    const torrentFile = files.find((f) => f && f.name && f.name.toLowerCase().endsWith('.torrent'));
+    const torrentFile = files.find((f) => f.name.toLowerCase().endsWith('.torrent'));
     const btih = (torrentFile && torrentFile.btih) || (data.metadata && data.metadata.btih) || '';
     const torrentUrl = torrentFile
       ? `https://archive.org/download/${safeId}/${torrentFile.name.split('/').map(encodeURIComponent).join('/')}`
@@ -435,6 +442,7 @@
     const magnet = buildArchiveMagnet(identifier, title, btih);
 
     return {
+      title: Array.isArray(title) ? title[0] : title,
       streams: playable,
       torrentUrl,
       magnet,
@@ -442,107 +450,171 @@
     };
   }
 
-  async function searchInternetArchive(query) {
-    const q = String(query || '').trim();
-    if (!q) return { items: [], warning: '' };
+  /* ================= Network video search ================= */
+  const PAGE_SIZE = 8;
 
-    const sanitized = q.replace(/["'()]/g, ' ').trim();
-    const archiveQuery = `mediatype:(movies) AND collection:(opensource_movies OR feature_films OR classic_tv OR prelinger OR nasa) AND (title:(${sanitized}) OR description:(${sanitized}) OR subject:(${sanitized}))`;
-
-    const url = hasLocalRelay
-      ? `/api/archive-search?q=${encodeURIComponent(sanitized)}`
-      : `https://archive.org/advancedsearch.php?q=${encodeURIComponent(archiveQuery)}&fl[]=identifier&fl[]=title&fl[]=description&fl[]=year&fl[]=downloads&fl[]=licenseurl&sort[]=downloads+desc&rows=8&page=1&output=json`;
-
+  async function readSearchJson(url, signal) {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    if (signal?.aborted) cancel();
+    signal?.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(cancel, 11500);
     try {
-      const resp = await fetchWithTimeout(url, 9000);
-      if (!resp.ok) {
-        return { items: [], warning: `Internet Archive 接口返回状态 ${resp.status}` };
-      }
-      const json = await resp.json();
-      const docs = (json && json.response && Array.isArray(json.response.docs)) ? json.response.docs : [];
-      const items = docs.map((doc) => {
-        const desc = Array.isArray(doc.description) ? doc.description[0] : (doc.description || '');
-        const cleanDesc = String(desc).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-        return {
-          id: `archive-${doc.identifier}`,
-          archiveId: doc.identifier,
-          title: Array.isArray(doc.title) ? doc.title[0] : (doc.title || doc.identifier),
-          source: 'archive',
-          sourceLabel: 'Internet Archive',
-          license: doc.licenseurl ? 'CC / Public Domain' : 'Public Archive',
-          year: doc.year ? String(doc.year) : '',
-          description: cleanDesc || 'Internet Archive 公共领域/开源影视馆藏条目。点击下方按钮自动解析多清晰度在线流与官方公共磁力链。',
-          streams: [],
-          magnet: '',
-          torrentUrl: '',
-          downloadUrl: `https://archive.org/details/${encodeURIComponent(doc.identifier)}`,
-          downloadLabel: 'Archive 馆藏页',
-          resolved: false
-        };
-      });
-      return { items, warning: '' };
-    } catch (err) {
-      const msg = err && err.name === 'AbortError'
-        ? 'Internet Archive 公共检索超时（当前网络可能无法直连 archive.org），内置开源库与自定义片单仍可正常使用。'
-        : `Internet Archive 公共检索暂时不可达（${err.message || '网络异常'}），内置开源库与自定义片单仍可正常使用。`;
-      return { items: [], warning: msg };
-    }
-  }
-
-  async function searchCustomApi(query) {
-    const tpl = getCustomApiEndpoint();
-    if (!tpl || !query) return { items: [], warning: '' };
-    try {
-      const endpoint = tpl.includes('{query}')
-        ? tpl.replace(/\{query\}/g, encodeURIComponent(query))
-        : `${tpl}${tpl.includes('?') ? '&' : '?'}q=${encodeURIComponent(query)}`;
-      const resp = await fetchWithTimeout(endpoint, 7000);
-      if (!resp.ok) return { items: [], warning: `自建 API 返回状态 ${resp.status}` };
+      const resp = await fetch(url, { signal: controller.signal });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
-      const rawArr = Array.isArray(data) ? data : (Array.isArray(data.items) ? data.items : []);
-      const items = rawArr.map((r, i) => {
-        const norm = normalizeCustomItem(r, i);
-        if (norm) norm.sourceLabel = '自建 API';
-        return norm;
-      }).filter(Boolean);
-      return { items, warning: '' };
-    } catch (err) {
-      return { items: [], warning: `自建 API 检索失败：${err.message || '请求异常'}` };
+      if (data.error) throw new Error(data.error.code || '接口暂不可用');
+      return data;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
     }
   }
 
-  async function searchAll(query, sourceFilter) {
-    const filter = sourceFilter || 'all';
+  async function searchInternetArchive(query, page, signal) {
+    const words = query.replace(/["\\]/g, ' ').trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return { items: [] };
+    const terms = words.map((word) => `"${word}"`).join(' AND ');
+    const params = new URLSearchParams({ q: query, rows: PAGE_SIZE, page });
+    if (!hasLocalRelay) {
+      params.set('q', `mediatype:movies AND -access-restricted-item:true AND (title:(${terms}) OR subject:(${terms}))`);
+      for (const field of ['identifier', 'title', 'year', 'description']) params.append('fl[]', field);
+      params.append('sort[]', 'downloads desc');
+      params.append('sort[]', 'identifier asc');
+      params.set('output', 'json');
+    }
+    const base = hasLocalRelay ? '/api/archive-search' : 'https://archive.org/advancedsearch.php';
+    const { response } = await readSearchJson(`${base}?${params}`, signal);
+    const items = response.docs.filter((doc) => doc.identifier).map((doc) => {
+      const desc = Array.isArray(doc.description) ? doc.description[0] : doc.description;
+      return {
+        id: `archive-${doc.identifier}`, archiveId: doc.identifier,
+        title: (Array.isArray(doc.title) ? doc.title[0] : doc.title) || doc.identifier,
+        source: 'archive', sourceLabel: 'Internet Archive', year: doc.year,
+        description: String(desc || '').replace(/<[^>]+>|(?:Source:\s*)?https?:\/\/\S+/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 260)
+          || '可用的视频文件和访问权限以馆藏页为准。',
+        streams: [],
+        downloadUrl: `https://archive.org/details/${encodeURIComponent(doc.identifier)}`,
+        downloadLabel: '馆藏页'
+      };
+    });
+    return { items, next: page * PAGE_SIZE < response.numFound ? page + 1 : null };
+  }
+
+  function durationLabel(seconds) {
+    const n = Math.round(Number(seconds));
+    if (!n || n < 0) return '';
+    const hh = Math.floor(n / 3600);
+    return [hh || null, Math.floor(n / 60) % 60, n % 60]
+      .filter((v) => v !== null).map((v) => String(v).padStart(2, '0')).join(':');
+  }
+
+  async function searchDailymotion(query, page, signal) {
+    const params = new URLSearchParams({
+      search: query, family_filter: 'true', sort: 'relevance', page, limit: PAGE_SIZE,
+      fields: 'id,title,duration,owner.screenname,explicit'
+    });
+    const data = await readSearchJson(`https://api.dailymotion.com/videos?${params}`, signal);
+    const items = data.list.filter((v) => !v.explicit && /^[a-z0-9]+$/i.test(v.id)).map((v) => ({
+      id: `dm-${v.id}`, source: 'dailymotion', sourceLabel: 'Dailymotion', title: v.title,
+      description: [v['owner.screenname'], durationLabel(v.duration)].filter(Boolean).join(' · '),
+      watchUrl: `https://www.dailymotion.com/video/${v.id}`
+    }));
+    return { items, next: data.has_more ? page + 1 : null };
+  }
+
+  function commonsItem(page) {
+    const info = page.videoinfo?.[0];
+    if (!info) return null;
+    const streams = [];
+    const variants = (info.derivatives || []).filter((v) =>
+      /^video\/(webm|mp4)/i.test(v.type) && /^https:\/\/upload\.wikimedia\.org\//.test(v.src));
+    // Prefer a small, playable rendition, then offer the original and a lower bitrate.
+    const standard = variants.find((v) => v.height === 480) || variants.find((v) => v.height === 360);
+    const low = variants.find((v) => v.height === 240);
+    function add(url, label) {
+      if (!/^https:\/\/upload\.wikimedia\.org\//.test(url) || streams.some((s) => s.url === url)) return;
+      streams.push({ url, label, type: guessStreamType(url) });
+    }
+    if (standard) add(standard.src, `${standard.height}P 在线播放`);
+    if (/\.(webm|ogv|mp4)(?:$|\?)/i.test(info.url)) add(info.url, '原画');
+    if (low) add(low.src, '240P');
+    if (!streams.length && variants.length) add(variants[0].src, '在线播放');
+    const pageUrl = `https://commons.wikimedia.org/wiki/Special:Redirect/page/${page.pageid}`;
+    return {
+      id: `commons-${page.pageid}`, source: 'commons', sourceLabel: '维基共享',
+      title: page.title.replace(/^File:/, '').replace(/\.[^.]{2,5}$/, ''),
+      description: [durationLabel(info.duration), info.width && `${info.width} × ${info.height}`, formatBytes(info.size)].filter(Boolean).join(' · '),
+      streams, downloadUrl: streams.length ? pageUrl : '', downloadLabel: '来源和许可',
+      watchUrl: streams.length ? '' : pageUrl
+    };
+  }
+
+  async function searchCommons(query, page, signal) {
+    const params = new URLSearchParams({
+      action: 'query', format: 'json', formatversion: 2, origin: '*',
+      generator: 'search', gsrnamespace: 6, gsrsearch: `${query} filetype:video`,
+      gsrlimit: PAGE_SIZE, gsroffset: (page - 1) * PAGE_SIZE,
+      prop: 'videoinfo', viprop: 'url|mime|size|derivatives'
+    });
+    const data = await readSearchJson(`https://commons.wikimedia.org/w/api.php?${params}`, signal);
+    const pages = data.query?.pages || [];
+    const items = pages.sort((a, b) => a.index - b.index).map(commonsItem).filter(Boolean);
+    return { items, next: data.continue?.gsroffset ? page + 1 : null };
+  }
+
+  async function searchCustomApi(query, page, signal) {
+    const tpl = getCustomApiEndpoint();
+    const endpoint = tpl.includes('{query}')
+      ? tpl.replace(/\{query\}/g, encodeURIComponent(query))
+      : `${tpl}${tpl.includes('?') ? '&' : '?'}q=${encodeURIComponent(query)}`;
+    const data = await readSearchJson(endpoint, signal);
+    const items = (Array.isArray(data) ? data : data.items || []).map(normalizeCustomItem).filter(Boolean);
+    items.forEach((item) => { item.sourceLabel = '自建 API'; });
+    return { items };
+  }
+
+  const providers = {
+    archive: ['Internet Archive', searchInternetArchive],
+    commons: ['维基共享', searchCommons],
+    dailymotion: ['Dailymotion', searchDailymotion],
+    custom: ['自建 API', searchCustomApi]
+  };
+
+  async function searchAll(query, filter = 'all', { signal, pages, onBatch } = {}) {
+    const items = [];
     const warnings = [];
-    const results = [];
-
-    // 1. Built-in open catalog
-    if (filter === 'all' || filter === 'builtin') {
-      const matchedBuiltin = BUILTIN_CATALOG
-        .filter((item) => matchesQuery(item, query))
-        .map((item) => ({ ...item, streams: item.streams.map((s) => ({ ...s })) }));
-      results.push(...matchedBuiltin);
+    const next = {};
+    const include = (source) => filter === 'all' || source === filter;
+    function publish(batch) {
+      if (signal?.aborted || !batch.length) return;
+      items.push(...batch);
+      if (onBatch) onBatch(batch);
     }
-
-    // 2. Local custom catalog
-    if (filter === 'all' || filter === 'custom') {
-      const customMatched = loadCustomItems().filter((item) => matchesQuery(item, query));
-      results.push(...customMatched);
-      if (query && getCustomApiEndpoint()) {
-        const apiRes = await searchCustomApi(query);
-        if (apiRes.warning) warnings.push(apiRes.warning);
-        results.push(...apiRes.items);
-      }
+    if (!pages) {
+      if (include('builtin')) publish(BUILTIN_CATALOG.filter((item) => matchesQuery(item, query))
+        .map((item) => ({ ...item, streams: item.streams.map((s) => ({ ...s })) })));
+      if (include('custom')) publish(loadCustomItems().filter((item) => matchesQuery(item, query)));
     }
-
-    // 3. Internet Archive public-domain live search
-    if ((filter === 'all' || filter === 'archive') && normalizeText(query)) {
-      const archiveRes = await searchInternetArchive(query);
-      if (archiveRes.warning) warnings.push(archiveRes.warning);
-      results.push(...archiveRes.items);
+    if (normalizeText(query)) {
+      await Promise.all(Object.entries(providers).map(async ([key, [name, search]]) => {
+        if (!include(key) || (pages && !pages[key])) return;
+        if (key === 'custom' && !getCustomApiEndpoint()) return;
+        const page = pages ? pages[key] : 1;
+        try {
+          const result = await search(query, page, signal);
+          const keyword = normalizeText(query);
+          result.items.sort((a, b) => Number(normalizeText(b.title).includes(keyword)) - Number(normalizeText(a.title).includes(keyword)));
+          publish(result.items);
+          if (result.next) next[key] = result.next;
+        } catch (err) {
+          if (signal?.aborted) return;
+          const reason = err.name === 'AbortError' ? '超时' : (/^HTTP /.test(err.message) ? err.message : '暂不可用');
+          warnings.push(`${name} ${reason}`);
+        }
+      }));
     }
-
-    return { items: results, warnings };
+    return { items, warnings, next };
   }
 
   global.MediaCatalog = {
